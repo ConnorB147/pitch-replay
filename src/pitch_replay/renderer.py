@@ -35,20 +35,46 @@ def _paint(colour, width=0):
     return p
 
 
+def _typeface(families):
+    for family in families:
+        face = skia.Typeface.MakeFromName(family, skia.FontStyle())
+        if face is not None:
+            return face
+    # Let the platform font manager choose if none of the named families exists.
+    return skia.Typeface.MakeFromName(None, skia.FontStyle())
+
+
+@dataclass
+class _TrackSamples:
+    role: str
+    frames: np.ndarray
+    points: np.ndarray
+    eligible: np.ndarray
+    first: int
+    last: int
+
+
 class Renderer:
     def __init__(self, clip: Clip):
         self.clip = clip
         self.colours = {"home": clip.meta.home.colour, "away": clip.meta.away.colour,
                         "referee": "#F7C948", "unknown": "#9AA7B2", "ball": "#FFFFFF"}
-        self._font = skia.Typeface.MakeFromName("Helvetica Neue", skia.FontStyle())
-        self._mono = skia.Typeface.MakeFromName("Menlo", skia.FontStyle())
+        self._font = _typeface(("Helvetica Neue", "Arial", "DejaVu Sans", "Liberation Sans", "sans-serif"))
+        self._mono = _typeface(("Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"))
         self._static = {}
         self._heats = {r: stats.heatmap(clip, r) for r in ("home", "away")}
         self._heat_images = {}
         self._summary = stats.summary(clip)
+        self._shares, self._passes = stats.cumulative_team_stats(clip)
         self._kin = {(r.frame, r.track_id): (r.speed_mps, r.cum_distance_m)
                      for r in stats.track_kinematics(clip).itertuples(index=False)}
-        self._trails = {track: g for track, g in clip.frames.groupby("track_id")}
+        self._trails = {}
+        for track, group in clip.frames.groupby("track_id", sort=False):
+            frames = group.frame.to_numpy()
+            eligible = group.observed.to_numpy() & clip._usable[frames]
+            self._trails[track] = _TrackSamples(str(group.role.iloc[0]), frames,
+                                               group[["x", "y"]].to_numpy(), eligible,
+                                               int(frames[0]), int(frames[-1]))
         self._pitch_layer(RenderOptions())
 
     def _geometry(self, opts):
@@ -150,37 +176,41 @@ class Renderer:
                     canvas.drawPath(path, _paint(_colour(self.colours[role], .65), max(1, unit * 2)))
         if opts.trails:
             start = frame - max(0, opts.trail_seconds) * self.clip.meta.fps
-            for track, data in self._trails.items():
-                window = data.loc[data.frame.between(start, frame)]
-                path, previous = skia.Path(), None
-                for row in window.itertuples(index=False):
-                    if not row.observed or not self.clip.usable(row.frame):
-                        previous = None
-                        continue
-                    xy = self.pitch_to_px(row.x, row.y, opts)
-                    if previous is None or row.frame != previous + 1:
-                        path.moveTo(*xy)
-                    else:
-                        path.lineTo(*xy)
-                    previous = row.frame
-                if len(window):
-                    canvas.drawPath(path, _paint(_colour(self.colours[window.role.iloc[0]], .30), max(1, unit * 2)))
+            for data in self._trails.values():
+                if data.first > frame or data.last < start:
+                    continue
+                lo = np.searchsorted(data.frames, start, side="left")
+                hi = np.searchsorted(data.frames, frame, side="right")
+                indices = np.flatnonzero(data.eligible[lo:hi]) + lo
+                if len(indices) < 2:
+                    continue
+                breaks = np.flatnonzero(np.diff(data.frames[indices]) != 1) + 1
+                points = data.points[indices] * scale + (cx, cy)
+                path = skia.Path()
+                for run in np.split(points, breaks):
+                    if len(run) >= 2:
+                        path.addPoly(list(zip(run[:, 0], run[:, 1])), False)
+                canvas.drawPath(path, _paint(_colour(self.colours[data.role], .30), max(1, unit * 2)))
         data = self.clip.at(frame)
-        # Ball last, even if its numeric track id precedes the players.
-        for row in sorted(data.itertuples(index=False), key=lambda r: r.role == "ball"):
+        # Draw every dot (ball last), then all labels above the dots.
+        objects = sorted(data.itertuples(index=False), key=lambda r: r.role == "ball")
+        for row in objects:
             x, y = self.pitch_to_px(row.x, row.y, opts)
             r = radius * (.60 if row.role == "ball" else 1)
             colour = self.colours[row.role]
             if row.observed:
                 canvas.drawCircle(x, y, r + max(1, unit * 2), _paint(_colour("#0A1720")))
                 canvas.drawCircle(x, y, r, _paint(_colour(colour)))
-                if opts.labels and row.role != "ball":
-                    self._text(canvas, row.track_id, x + r + 4 * unit, y + 4 * unit, max(8, 15 * unit))
             else:
                 canvas.drawCircle(x, y, r, _paint(_colour(colour, .35), max(1, 2 * unit)))
             if row.track_id == opts.selected_track:
                 canvas.drawCircle(x, y, r + 6 * unit, _paint(_colour("#F5F1D6", .85), max(1, unit * 2)))
-        if not self.clip.usable(frame):
+        if opts.labels:
+            for row in objects:
+                if row.observed and row.role != "ball":
+                    x, y = self.pitch_to_px(row.x, row.y, opts)
+                    self._text(canvas, row.track_id, x + radius + 4 * unit, y + 4 * unit, max(8, 15 * unit))
+        if self.clip.meta.n_frames and not self.clip.usable(frame):
             canvas.drawRect(skia.Rect.MakeXYWH(0, 0, available, opts.height), _paint(_colour("#050B10", .60)))
         if opts.hud:
             self._draw_hud(canvas, frame, opts, available)
@@ -195,23 +225,26 @@ class Renderer:
                         _paint(_colour("#2A3C44"), max(1, u)))
         self._text(canvas, "PITCH REPLAY", x, y, 22 * u, "#9DB4BF")
         t = max(0, min(frame, max(0, self.clip.meta.n_frames - 1))) / self.clip.meta.fps
-        clock = f"{int(t // 60):02d}:{t % 60:04.1f}"
+        tenths = round(t * 10)
+        minutes, remainder = divmod(tenths, 600)
+        clock = f"{minutes:02d}:{remainder / 10:04.1f}"
         self._text(canvas, clock, x, y + 85 * u, 54 * u, mono=True)
-        self._text(canvas, f"{opts.playback_speed:g}x  /  {'camera away' if not self.clip.usable(frame) else 'tracking replay'}",
+        self._text(canvas, f"{opts.playback_speed:g}x  /  {'camera away' if self.clip.meta.n_frames and not self.clip.usable(frame) else 'tracking replay'}",
                    x, y + 124 * u, 19 * u, "#9DB4BF")
         for i, (role, team) in enumerate((("home", self.clip.meta.home), ("away", self.clip.meta.away))):
             ty = y + (206 + i * 48) * u
             canvas.drawCircle(x + 6 * u, ty - 6 * u, 6 * u, _paint(_colour(team.colour)))
             self._text(canvas, team.name, x + 26 * u, ty, 25 * u)
         self._text(canvas, "POSSESSION", x, y + 336 * u, 18 * u, "#9DB4BF")
-        share = self._summary["possession_share"]
+        index = max(0, min(frame, self.clip.meta.n_frames - 1))
+        share = dict(zip(("home", "away"), self._shares[index] if len(self._shares) else (0., 0.)))
         if sum(share.values()):
             self._text(canvas, f"{share['home']:.0%}   /   {share['away']:.0%}", x, y + 382 * u, 30 * u, mono=True)
             canvas.drawRect(skia.Rect.MakeXYWH(x, y + 403 * u, width, 7 * u), _paint(_colour(self.colours["away"])))
             canvas.drawRect(skia.Rect.MakeXYWH(x, y + 403 * u, width * share["home"], 7 * u), _paint(_colour(self.colours["home"])))
         else:
             self._text(canvas, "—", x, y + 382 * u, 30 * u)
-        passes = self._summary["pass_count"]
+        passes = dict(zip(("home", "away"), self._passes[index] if len(self._passes) else (0, 0)))
         self._text(canvas, "PASSES", x, y + 471 * u, 18 * u, "#9DB4BF")
         self._text(canvas, f"{passes['home']}   /   {passes['away']}", x, y + 515 * u, 30 * u, mono=True)
         if opts.selected_track is not None:
@@ -221,8 +254,8 @@ class Renderer:
                 if distance is None:
                     # The selected object may be absent this frame: retain accrued distance.
                     history = self._trails[opts.selected_track]
-                    before = history.loc[history.frame <= frame]
-                    distance = self._kin.get((int(before.frame.iloc[-1]), opts.selected_track), (0, 0))[1] if len(before) else 0
+                    previous = np.searchsorted(history.frames, frame, side="right") - 1
+                    distance = self._kin.get((int(history.frames[previous]), opts.selected_track), (0, 0))[1] if previous >= 0 else 0
                 speed_text = f"{speed * 3.6:.1f} km/h" if np.isfinite(speed) else "— km/h"
                 self._text(canvas, f"TRACK {opts.selected_track} / {track['role']}", x, y + 608 * u, 20 * u)
                 self._text(canvas, speed_text, x, y + 657 * u, 32 * u, mono=True)

@@ -1,5 +1,6 @@
 from pathlib import Path
-import subprocess
+import os
+import tomllib
 
 import imageio_ffmpeg
 import pytest
@@ -59,11 +60,46 @@ def test_ffmpeg_failure_has_stderr_and_no_partial_file(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("*.partial*"))
 
 
-def test_encoder_licence_is_lgpl(tmp_path):
+def test_stock_wheel_dependency_and_no_build_script():
+    root = Path(__file__).resolve().parents[1]
+    config = tomllib.loads((root / "pyproject.toml").read_text())
+    assert "imageio-ffmpeg>=0.8.1" in config["project"]["dependencies"]
+    assert "no-binary-package" not in config.get("tool", {}).get("uv", {})
+    assert "allow-direct-references" not in config.get("tool", {}).get("hatch", {}).get("metadata", {})
+    assert not (root / "scripts/build_ffmpeg.py").exists()
+
+
+def test_ffmpeg_override_uses_x264_without_licence_probe(tmp_path, monkeypatch):
+    # An arbitrary executable is accepted: only encoding should be attempted.
+    executable = tmp_path / "ffmpeg-override"
+    log = tmp_path / "args"
+    executable.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "' + str(log) + '"\ncat > /dev/null\n')
+    executable.chmod(0o755)
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(executable))
+    before = dict(os.environ)
     render_video(synthetic_clip(.08), tmp_path / "out.mp4", opts())
-    result = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-L"], capture_output=True, text=True, check=True)
-    assert "GNU Lesser General Public License" in " ".join(result.stdout.split())
-    assert "--enable-gpl" not in result.stderr
+    args = log.read_text().splitlines()
+    for flag, value in [("-c:v", "libx264"), ("-crf", "16"),
+                        ("-preset", "medium"), ("-pix_fmt", "yuv420p")]:
+        assert args[args.index(flag) + 1] == value
+    unchanged = dict(os.environ) == before
+    assert unchanged, "export modified environment"
+
+
+def test_ffmpeg_resolution_does_not_set_environment(tmp_path, monkeypatch):
+    import pitch_replay.export as exporter
+    local = tmp_path / ".pitch-replay-cache/ffmpeg/bin/ffmpeg"
+    local.parent.mkdir(parents=True)
+    local.touch()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("IMAGEIO_FFMPEG_EXE", raising=False)
+    monkeypatch.setattr(imageio_ffmpeg, "get_ffmpeg_exe", lambda: str(local))
+    # Isolate resolution from the old licence check to expose environment mutation.
+    if hasattr(exporter, "_check_ffmpeg"):
+        monkeypatch.setattr(exporter, "_check_ffmpeg", lambda *a: None)
+    assert exporter._ffmpeg_executable() == str(local)
+    override_was_set = "IMAGEIO_FFMPEG_EXE" in os.environ
+    assert not override_was_set, "resolution set override"
 
 
 def test_failed_export_preserves_existing_destination(tmp_path, monkeypatch):

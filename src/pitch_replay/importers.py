@@ -1,19 +1,23 @@
 """Open tracking data enters the same Clip contract as any future extractor."""
 from hashlib import sha256
-import math
 import json
 from pathlib import Path
+import tempfile
 
 import numpy as np
 import pandas as pd
 
-from .tracking import Clip, FRAME_COLUMNS, MatchMeta, TeamMeta, load_clip, save_clip
+from . import __version__
+from .tracking import (
+    DEFAULT_TEAM_COLOURS, Clip, FRAME_COLUMNS, MatchMeta, TeamMeta, cache_dir,
+    frame_range, load_clip, save_clip,
+)
 
 
 def clip_from_kloppy(dataset, start_s: float = 0.0, end_s: float | None = None) -> Clip:
-    from kloppy.domain import Ground, Unit, Provider
+    from kloppy.domain import Ground, Unit, Provider, VerticalOrientation
 
-    _validate_window(start_s, end_s)
+    frame_range(None, 1, start_s, end_s)
     metadata = dataset.metadata
     fps = float(metadata.frame_rate or 25.0)
     dims = metadata.pitch_dimensions
@@ -37,17 +41,19 @@ def clip_from_kloppy(dataset, start_s: float = 0.0, end_s: float | None = None) 
 
     origin = timestamp(records[0]) if records else 0
     times = [timestamp(record) - origin for record in records]
-    first = math.ceil(start_s * fps - 1e-7)
     available = round(times[-1] * fps) + 1 if times else 0
-    stop = min(available, math.ceil(end_s * fps - 1e-7)) if end_s is not None else available
+    first, stop = frame_range(available, fps, start_s, end_s)
     n_frames = max(0, stop - first)
     ids, last, rows = {}, {}, []
 
     def coordinates(point):
         if point is None or not np.isfinite([point.x, point.y]).all():
             return None
-        return ((point.x - dims.x_dim.min) / (dims.x_dim.max - dims.x_dim.min) * length - length / 2,
-                (point.y - dims.y_dim.min) / (dims.y_dim.max - dims.y_dim.min) * width - width / 2)
+        x = (point.x - dims.x_dim.min) / (dims.x_dim.max - dims.x_dim.min) * length - length / 2
+        y = (point.y - dims.y_dim.min) / (dims.y_dim.max - dims.y_dim.min) * width - width / 2
+        if metadata.coordinate_system.vertical_orientation == VerticalOrientation.BOTTOM_TO_TOP:
+            y = -y
+        return x, y
 
     for record, t in zip(records, times):
         source_frame = round(t * fps)
@@ -74,8 +80,8 @@ def clip_from_kloppy(dataset, start_s: float = 0.0, end_s: float | None = None) 
             observed = current.get(key, False)
             rows.append((frame, frame / fps, 0 if key is None else ids[key], role,
                          *pos, observed, float(observed)))
-    meta = MatchMeta(fps, TeamMeta(home.name if home else "Home", "#E63946"),
-                     TeamMeta(away.name if away else "Away", "#2A6FDB"),
+    meta = MatchMeta(fps, TeamMeta(home.name if home else "Home", DEFAULT_TEAM_COLOURS["home"]),
+                     TeamMeta(away.name if away else "Away", DEFAULT_TEAM_COLOURS["away"]),
                      f"Open tracking data via kloppy ({metadata.provider.value})",
                      n_frames, [], length, width)
     return Clip(meta, pd.DataFrame(rows, columns=FRAME_COLUMNS))
@@ -88,59 +94,72 @@ def import_open_data(provider: str, match_id: str | int, start_s: float = 0.0,
 
     if provider not in ("metrica", "skillcorner"):
         raise ValueError("valid providers: metrica, skillcorner")
-    _validate_window(start_s, end_s)
-    key = sha256(f"v2:{provider}:{match_id}:{start_s}:{end_s}".encode()).hexdigest()[:24]
-    cache = Path(".pitch-replay-cache") / key
+    frame_range(None, 1, start_s, end_s)
+    key = sha256(f"{__version__}:{provider}:{match_id}:{start_s}:{end_s}".encode()).hexdigest()[:24]
+    cache = cache_dir() / key
     if (cache / "match.json").exists():
         return load_clip(cache)
     # Load one extra frame because provider timestamps can start at 1/fps.
     rate = 25 if provider == "metrica" else 10
-    limit = math.ceil(end_s * rate) + 1 if end_s is not None else None
+    _, stop = frame_range(None, rate, start_s, end_s)
+    limit = stop + 1 if stop is not None else None
     loader = metrica.load_open_data if provider == "metrica" else skillcorner.load_open_data
     kwargs = {"include_empty_frames": True} if provider == "skillcorner" else {}
-    with config_context("cache", str((Path(".pitch-replay-cache") / "raw").resolve())):
+    # A match-specific raw cache lets visibility restoration find the downloaded
+    # feed by its contents, without depending on kloppy's upstream URL layout.
+    raw_cache = cache_dir() / "raw" / provider / sha256(str(match_id).encode()).hexdigest()[:24]
+    with config_context("cache", str(raw_cache)):
         dataset = loader(match_id=match_id, limit=limit, **kwargs)
         if provider == "skillcorner":
-            _restore_skillcorner_visibility(dataset, match_id)
+            _restore_skillcorner_visibility(dataset, raw_cache)
     clip = clip_from_kloppy(dataset, start_s, end_s)
-    save_clip(clip, cache)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{key}.", dir=cache.parent) as temporary:
+        staged = Path(temporary) / "clip"
+        save_clip(clip, staged)
+        # Only a complete pair of files is ever visible under the cache key.
+        try:
+            staged.rename(cache)
+        except FileExistsError:
+            # Another importer may have published the same immutable clip.
+            load_clip(cache)
     return clip
 
 
-def _restore_skillcorner_visibility(dataset, match_id) -> None:
-    """kloppy 3.19 drops detection flags. Reattach them from the same cached JSONL.
-
-    Missing flags are conservatively unobserved. Never use extrapolated coordinates
-    as a last *measured* position. No third-party fixture is bundled with the app.
-    """
-    from kloppy.io import open_as_file
-    from kloppy.utils import github_resolve_raw_data_url
-
-    remaining = {record.frame_id: record for record in dataset.records}
+def _restore_skillcorner_visibility(dataset, raw_cache: Path) -> None:
+    """Restore dropped detection flags from kloppy's already downloaded JSONL."""
+    remaining = {
+        record.frame_id: record for record in dataset.records
+        if any(data is not None and "is_detected" not in data.other_data
+               for data in record.players_data.values())
+        or (record.ball_coordinates is not None and "ball_is_detected" not in record.other_data)
+    }
     if not remaining:
         return
-    uri = github_resolve_raw_data_url(
-        repository="SkillCorner/opendata", branch="master",
-        file=f"data/matches/{match_id}/{match_id}_tracking_extrapolated.jsonl")
-    with open_as_file(uri) as raw:
-        for line in raw:
-            if not line.strip():
+    for path in sorted(raw_cache.iterdir()) if raw_cache.exists() else []:
+        if not path.is_file():
+            continue
+        with path.open("rb") as raw:
+            try:
+                first = json.loads(raw.readline())
+            except (ValueError, UnicodeDecodeError):
                 continue
-            item = json.loads(line)
-            record = remaining.pop(item["frame"], None)
-            if record is not None:
-                detected = {str(p["player_id"]): p.get("is_detected") is True
-                            for p in item.get("player_data", [])}
-                for player, data in record.players_data.items():
-                    data.other_data["is_detected"] = detected.get(player.player_id, False)
-                record.other_data["ball_is_detected"] = (item.get("ball_data") or {}).get("is_detected") is True
-            if not remaining:
-                break
-    if remaining:
-        raise ValueError("SkillCorner visibility data does not cover imported frames")
-
-
-def _validate_window(start_s, end_s):
-    if not np.isfinite(start_s) or start_s < 0 or (end_s is not None and
-            (not np.isfinite(end_s) or end_s < start_s)):
-        raise ValueError("invalid time window")
+            if not isinstance(first, dict) or not {"frame", "player_data"} <= first.keys():
+                continue
+            raw.seek(0)
+            for line in raw:
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                record = remaining.pop(item["frame"], None)
+                if record is not None:
+                    detected = {str(p["player_id"]): p.get("is_detected") is True
+                                for p in item.get("player_data", [])}
+                    for player, data in record.players_data.items():
+                        if data is not None:
+                            data.other_data.setdefault("is_detected", detected.get(player.player_id, False))
+                    record.other_data.setdefault("ball_is_detected",
+                                                 (item.get("ball_data") or {}).get("is_detected") is True)
+                if not remaining:
+                    return
+    raise ValueError("SkillCorner visibility data does not cover imported frames")

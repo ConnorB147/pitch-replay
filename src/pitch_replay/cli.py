@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import sys
 
+from kloppy.exceptions import KloppyError
+
 from .export import render_video
 from .importers import import_open_data
 from .renderer import RenderOptions
@@ -87,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
                                      hud=not args.no_hud, labels=not args.no_labels)
                 render_video(clip, args.o, opts, args.start, args.end)
         return 0
-    except (ValueError, OSError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, KloppyError) as exc:
         print(f"pitch-replay: {' '.join(str(exc).split())}", file=sys.stderr)
         return 2
     except SystemExit as exc:

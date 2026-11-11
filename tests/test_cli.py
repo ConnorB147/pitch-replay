@@ -86,3 +86,11 @@ def test_nonfinite_import_window_returns_2(tmp_path, capsys):
     assert main(["import", "metrica", "--match-id", "1", "--end", "inf", "-o", str(tmp_path)]) == 2
     error = capsys.readouterr().err
     assert len(error.splitlines()) == 1 and "time window" in error
+
+
+def test_kloppy_error_returns_one_line_and_2(tmp_path, monkeypatch, capsys):
+    from kloppy.exceptions import KloppyError
+    monkeypatch.setattr("pitch_replay.cli.import_open_data", Mock(side_effect=KloppyError("invalid match\nid")))
+    assert main(["import", "skillcorner", "--match-id", "bad", "-o", str(tmp_path)]) == 2
+    error = capsys.readouterr().err
+    assert error == "pitch-replay: invalid match id\n"

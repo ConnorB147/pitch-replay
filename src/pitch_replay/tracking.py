@@ -1,6 +1,9 @@
 """The versioned on-disk contract between tracking producers and consumers."""
 from dataclasses import asdict, dataclass, field
 import json
+import math
+import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +11,7 @@ import pandas as pd
 
 ROLES = ("home", "away", "referee", "ball", "unknown")
 FORMAT_VERSION = 1
+DEFAULT_TEAM_COLOURS = {"home": "#E63946", "away": "#2A6FDB"}
 FRAME_COLUMNS = {
     "frame": "int32", "t": "float64", "track_id": "int32", "role": "string",
     "x": "float32", "y": "float32", "observed": "bool", "confidence": "float32",
@@ -16,6 +20,26 @@ FRAME_COLUMNS = {
 
 class TrackingFormatError(ValueError):
     """A clip does not conform to the tracking contract."""
+
+
+def cache_dir() -> Path:
+    """One cache root for raw downloads and converted clips, independent of cwd."""
+    override = os.environ.get("PITCH_REPLAY_CACHE")
+    return Path(override).expanduser().resolve() if override else Path.home() / ".cache" / "pitch-replay"
+
+
+def frame_range(n_frames: int | None, fps: float, start_s: float = 0.0,
+                end_s: float | None = None) -> tuple[int, int | None]:
+    """Start-inclusive, end-exclusive frame bounds; None means no known end."""
+    if not math.isfinite(start_s) or start_s < 0 or (end_s is not None and
+            (not math.isfinite(end_s) or end_s < start_s)):
+        raise ValueError("invalid time window")
+    first = math.ceil(start_s * fps - 1e-7)
+    stop = math.ceil(end_s * fps - 1e-7) if end_s is not None else n_frames
+    if n_frames is not None:
+        first = min(first, n_frames)
+        stop = min(stop, n_frames)
+    return first, stop
 
 
 @dataclass(frozen=True)
@@ -51,6 +75,12 @@ def validate_frames(frames: pd.DataFrame, meta: MatchMeta) -> pd.DataFrame:
         raise TrackingFormatError("fps must be positive and n_frames nonnegative")
     if not all(np.isfinite(v) and v > 0 for v in (meta.pitch_length, meta.pitch_width)):
         raise TrackingFormatError("pitch dimensions must be positive")
+    for segment in meta.segments:
+        if not (0 <= segment.start_frame <= segment.end_frame < meta.n_frames):
+            raise TrackingFormatError("segment bounds must satisfy 0 <= start <= end < n_frames")
+    for team in (meta.home, meta.away):
+        if not isinstance(team.colour, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", team.colour):
+            raise TrackingFormatError("team colour must be #RRGGBB")
     missing = set(FRAME_COLUMNS) - set(frames.columns)
     if missing:
         raise TrackingFormatError(f"missing columns: {', '.join(sorted(missing))}")
@@ -80,7 +110,7 @@ def validate_frames(frames: pd.DataFrame, meta: MatchMeta) -> pd.DataFrame:
     return result.sort_values(["frame", "track_id"]).reset_index(drop=True)
 
 
-@dataclass
+@dataclass(eq=False)
 class Clip:
     """Validated clip. Treat frames as immutable; build a new Clip after edits."""
     meta: MatchMeta

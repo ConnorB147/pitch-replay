@@ -47,20 +47,34 @@ Additional isolated Python build dependencies (verified in uv's build cache):
 
 hatchling also uses packaging and pluggy, listed above. These build tools are isolated by uv.
 
-## Native video encoder and build tools
+## Native video encoder
 
-| Component | Version | Licence |
-| --- | --- | --- |
-| FFmpeg, GPL/nonfree disabled | 9.0 | LGPL-2.1-or-later |
-| OpenH264, built from source | 2.6.0 | BSD-2-Clause |
-| pkgconf, local build tool | 2.3.0 | ISC |
+The project rule is **no imported Python dependency under GPL/AGPL**. Normal
+`imageio-ffmpeg` wheels are installed; its Python wrapper is BSD-2-Clause.
+The wheel's FFmpeg is a GPL build run as a separate program over a raw RGB
+pipe. Redistributors must follow the executable's licence or supply their
+own appropriately licensed build via `IMAGEIO_FFMPEG_EXE`. Python wrapper
+licences do not establish the licence of an external executable.
 
-pygame-ce is LGPL-2.1-or-later; its SDL libraries carry their own permissive or LGPL notices in the wheel. skia-python is BSD-3-Clause, including Skia notices. numpy wheels include the additional permissive licences listed above. Python wrappers do not establish the licence of an external executable.
+The installed imageio-ffmpeg 0.8.1 Apple Silicon wheel bundles FFmpeg 9.0;
+its `ffmpeg -L` output reports GPL-2.0-or-later. Other platform wheels may
+bundle different builds and notices. The exporter calls
+`imageio_ffmpeg.get_ffmpeg_exe()` and honours overrides without licence
+probes or environment changes. It encodes with `libx264`, CRF 16, preset
+medium and `yuv420p`; there is no local FFmpeg/OpenH264 build step.
 
-The imageio-ffmpeg 0.8.1 Apple Silicon wheel was inspected using `ffmpeg -L` and reports GPL-2.0-or-later. The installed system FFmpeg reports GPL-3.0-or-later. Neither is used by this project. The dependency points directly at the source archive so that a plain pip install also avoids the bundled GPL executable.
+pygame-ce is LGPL-2.1-or-later; its SDL libraries carry their own permissive
+or LGPL notices in the wheel. skia-python is BSD-3-Clause, including Skia
+notices. numpy wheels include the additional permissive licences listed above.
 
-The local script builds from checksummed upstream source, retains source and licence notices inside the ignored cache, and produces a binary that reports LGPL 2.1-or-later with `--disable-gpl --disable-nonfree`. The exporter rejects GPL/nonfree builds. OpenH264 fixed QP 16 replaces x264 CRF 16; it is not an identical quality mode. The script was tested on Apple Silicon macOS only.
-
-Primary references: [kloppy](https://github.com/PySport/kloppy/blob/master/LICENSE), [skia-python](https://github.com/kyamagu/skia-python/blob/main/LICENSE), [pygame-ce](https://github.com/pygame-community/pygame-ce/blob/main/docs/LGPL.txt), [imageio wrapper](https://github.com/imageio/imageio-ffmpeg/blob/main/LICENSE), [FFmpeg licensing](https://ffmpeg.org/legal.html), [OpenH264](https://github.com/cisco/openh264/blob/master/LICENSE), [pkgconf](https://github.com/pkgconf/pkgconf/blob/master/COPYING).
+Primary references: [kloppy](https://github.com/PySport/kloppy/blob/master/LICENSE),
+[skia-python](https://github.com/kyamagu/skia-python/blob/main/LICENSE),
+[pygame-ce](https://github.com/pygame-community/pygame-ce/blob/main/docs/LGPL.txt),
+[imageio wrapper licence](https://github.com/imageio/imageio-ffmpeg/blob/main/LICENSE),
+[imageio wheel installation and overrides](https://github.com/imageio/imageio-ffmpeg#installation),
+[FFmpeg licensing](https://ffmpeg.org/legal.html).
 
 Open tracking data is downloaded at run time and never committed. Check the provider terms before redistributing downloaded clips. No third-party source, data, executable or licence file is copied into the tracked project.
+Raw downloads and atomically published converted clips share the cache root
+`~/.cache/pitch-replay`, overridden by `PITCH_REPLAY_CACHE`; converted keys
+include the package version.

@@ -54,13 +54,30 @@ def possession_share(clip: Clip) -> dict[str, float]:
     return _share(possession(clip))
 
 
-def _passes(owners: pd.DataFrame) -> dict[str, int]:
+def _pass_events(owners: pd.DataFrame) -> np.ndarray:
+    events = np.zeros((len(owners), 2), dtype=np.int64)
     known = owners.dropna()
     previous_id, previous_role = known.owner_track_id.shift(), known.owner_role.shift()
     changed = (known.owner_track_id.ne(previous_id).fillna(False).to_numpy(dtype=bool)
                & known.owner_role.eq(previous_role).fillna(False).to_numpy(dtype=bool))
-    counts = known.loc[changed, "owner_role"].value_counts()
-    return {role: int(counts.get(role, 0)) for role in ("home", "away")}
+    for column, role in enumerate(("home", "away")):
+        events[known.index, column] = changed & known.owner_role.eq(role).to_numpy(dtype=bool)
+    return events
+
+
+def _passes(owners: pd.DataFrame) -> dict[str, int]:
+    totals = _pass_events(owners).sum(axis=0)
+    return {role: int(totals[i]) for i, role in enumerate(("home", "away"))}
+
+
+def cumulative_team_stats(clip: Clip) -> tuple[np.ndarray, np.ndarray]:
+    """Inclusive running possession shares and pass counts; columns home, away."""
+    owners = possession(clip)
+    counts = np.column_stack([owners.owner_role.eq(role).fillna(False).to_numpy(dtype=bool)
+                              for role in ("home", "away")]).cumsum(axis=0)
+    total = counts.sum(axis=1, keepdims=True)
+    shares = np.divide(counts, total, out=np.zeros(counts.shape, dtype=float), where=total != 0)
+    return shares, _pass_events(owners).cumsum(axis=0)
 
 
 def pass_count(clip: Clip) -> dict[str, int]:

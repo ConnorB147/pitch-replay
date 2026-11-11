@@ -1,7 +1,5 @@
-"""Raw RGB pipe to an LGPL FFmpeg executable; publish output atomically."""
+"""Raw RGB pipe to an FFmpeg executable from imageio-ffmpeg; publish output atomically."""
 from collections.abc import Callable
-from functools import lru_cache
-import math
 import os
 from pathlib import Path
 import subprocess
@@ -10,31 +8,12 @@ import tempfile
 import imageio_ffmpeg
 
 from .renderer import Renderer, RenderOptions
-from .tracking import Clip
-
-
-@lru_cache(maxsize=8)
-def _check_ffmpeg(executable: str, modified: int) -> None:
-    result = subprocess.run([executable, "-L"], capture_output=True, text=True, check=True)
-    text = " ".join((result.stdout + result.stderr).split())
-    if ("GNU Lesser General Public License" not in text or "--enable-gpl" in text
-            or "--enable-nonfree" in text):
-        raise RuntimeError("FFmpeg must be an LGPL build; run uv run python scripts/build_ffmpeg.py")
-    result = subprocess.run([executable, "-encoders"], capture_output=True, text=True, check=True)
-    if "libopenh264" not in result.stdout:
-        raise RuntimeError("FFmpeg needs libopenh264; run uv run python scripts/build_ffmpeg.py")
+from .tracking import Clip, frame_range
 
 
 def _ffmpeg_executable() -> str:
-    cached = Path(".pitch-replay-cache/ffmpeg/bin/ffmpeg").resolve()
-    if not os.environ.get("IMAGEIO_FFMPEG_EXE") and cached.is_file():
-        os.environ["IMAGEIO_FFMPEG_EXE"] = str(cached)
-    try:
-        executable = imageio_ffmpeg.get_ffmpeg_exe()
-        _check_ffmpeg(executable, Path(executable).stat().st_mtime_ns)
-        return executable
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise RuntimeError("Cannot run FFmpeg; run uv run python scripts/build_ffmpeg.py") from exc
+    # imageio-ffmpeg honours IMAGEIO_FFMPEG_EXE without modifying the environment.
+    return imageio_ffmpeg.get_ffmpeg_exe()
 
 
 def render_video(clip: Clip, out_path: Path, opts: RenderOptions | None = None,
@@ -43,10 +22,7 @@ def render_video(clip: Clip, out_path: Path, opts: RenderOptions | None = None,
     opts = opts if opts is not None else RenderOptions()
     if opts.width <= 0 or opts.height <= 0 or opts.width % 2 or opts.height % 2:
         raise ValueError("video dimensions must be positive and even")
-    if not math.isfinite(start_s) or (end_s is not None and not math.isfinite(end_s)):
-        raise ValueError("time window must be finite")
-    first = max(0, math.ceil(start_s * clip.meta.fps - 1e-7))
-    stop = min(clip.meta.n_frames, math.ceil(end_s * clip.meta.fps - 1e-7)) if end_s is not None else clip.meta.n_frames
+    first, stop = frame_range(clip.meta.n_frames, clip.meta.fps, start_s, end_s)
     total = stop - first
     if total <= 0:
         raise ValueError("nothing to render")
@@ -57,11 +33,10 @@ def render_video(clip: Clip, out_path: Path, opts: RenderOptions | None = None,
     fd, temporary = tempfile.mkstemp(prefix=f".{out_path.stem}.", suffix=".partial.mp4", dir=out_path.parent)
     os.close(fd)
     temp_path = Path(temporary)
-    # OpenH264 has no CRF mode. Fixed QP 16 is the closest non-GPL software path.
     command = [executable, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo",
                "-pixel_format", "rgb24", "-video_size", f"{opts.width}x{opts.height}",
-               "-framerate", str(clip.meta.fps), "-i", "pipe:0", "-an", "-c:v", "libopenh264",
-               "-rc_mode", "off", "-qmin", "16", "-qmax", "16", "-allow_skip_frames", "0",
+               "-framerate", str(clip.meta.fps), "-i", "pipe:0", "-an", "-c:v", "libx264",
+               "-crf", "16", "-preset", "medium",
                "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", str(temp_path)]
     process = None
     try:

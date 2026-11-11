@@ -9,7 +9,7 @@ description = "Football tracking replay viewer and video exporter"
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "imageio-ffmpeg @ https://files.pythonhosted.org/packages/58/b9/f5887f8fed3f2c145a01a91580f83671ae6753be28fc55ba753bb8a794fc/imageio_ffmpeg-0.8.1.tar.gz#sha256=9e5162fa482c3c45a6703b2223947d15c37730e63b048d64937fa80243aa5a0c",
+    "imageio-ffmpeg>=0.8.1",
     "kloppy>=3.19.1",
     "numpy>=2",
     "pandas>=2.2",
@@ -25,13 +25,6 @@ dev = ["pytest>=8"]
 testpaths = ["tests"]
 addopts = "-m 'not network'"
 markers = ["network: downloads open tracking data (opt in)", "slow: renderer performance check"]
-
-# The binary wheels include GPL FFmpeg. Build only the BSD wrapper from source.
-[tool.uv]
-no-binary-package = ["imageio-ffmpeg"]
-
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [project.scripts]
 pitch-replay = "pitch_replay.cli:main"

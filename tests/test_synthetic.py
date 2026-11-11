@@ -26,3 +26,14 @@ def test_synthetic_speeds_plausible():
     clip = synthetic_clip()
     for _, rows in clip.frames[clip.frames.role != "ball"].groupby("track_id"):
         assert np.linalg.norm(np.diff(rows[["x", "y"]], axis=0), axis=1).max() * clip.meta.fps <= 9
+
+
+def test_offline_demo_has_possession_and_passes_for_both_teams():
+    from pitch_replay.stats import possession, summary
+    clip = synthetic_clip()
+    owners = possession(clip)
+    totals = summary(clip)
+    for role in ("home", "away"):
+        assert .1 < totals["possession_share"][role] < .9
+        assert totals["pass_count"][role] >= 2
+        assert owners.loc[owners.owner_role == role, "owner_track_id"].nunique() >= 3

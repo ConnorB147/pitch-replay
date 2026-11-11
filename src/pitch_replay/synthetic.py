@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from .tracking import Clip, FRAME_COLUMNS, MatchMeta, TeamMeta
+from .tracking import DEFAULT_TEAM_COLOURS, Clip, FRAME_COLUMNS, MatchMeta, TeamMeta
 
 
 def synthetic_clip(seconds: float = 10.0, fps: float = 25.0, seed: int = 0) -> Clip:
@@ -30,8 +30,12 @@ def synthetic_clip(seconds: float = 10.0, fps: float = 25.0, seed: int = 0) -> C
             positions.append((x, y))
             role = "home" if i < 11 else "away" if i < 22 else "referee"
             rows.append((frame, frame / fps, i + 1, role, x, y, observed, float(observed)))
-        x, y = positions[5]
+        # Script ownership transfers, including same-team passes and turnovers.
+        # These holders stay observed throughout the intentional visibility gaps.
+        holders = (5, 6, 9, 16, 17, 20)
+        holder = holders[int(frame / fps / 1.2) % len(holders)]
+        x, y = positions[holder]
         rows.append((frame, frame / fps, 24, "ball", x + .6, y, True, 1.0))
-    meta = MatchMeta(fps, TeamMeta("Home", "#E63946"), TeamMeta("Away", "#2A6FDB"),
+    meta = MatchMeta(fps, TeamMeta("Home", DEFAULT_TEAM_COLOURS["home"]), TeamMeta("Away", DEFAULT_TEAM_COLOURS["away"]),
                      f"Synthetic demonstration (seed {seed})", n, [])
     return Clip(meta, pd.DataFrame(rows, columns=FRAME_COLUMNS))
