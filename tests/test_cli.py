@@ -94,3 +94,22 @@ def test_kloppy_error_returns_one_line_and_2(tmp_path, monkeypatch, capsys):
     assert main(["import", "skillcorner", "--match-id", "bad", "-o", str(tmp_path)]) == 2
     error = capsys.readouterr().err
     assert error == "pitch-replay: invalid match id\n"
+
+
+def test_extract_requires_calibration_or_weights(capsys, tmp_path):
+    assert main(['extract',str(tmp_path/'missing.mp4'),'-o',str(tmp_path/'out')])==2
+    assert 'calibration' in capsys.readouterr().err
+
+
+def test_extract_missing_video_returns_2(capsys, tmp_path):
+    assert main(['extract',str(tmp_path/'missing.mp4'),'-o',str(tmp_path/'out'),'--calibration',str(tmp_path/'cal.json')])==2
+    assert 'video' in capsys.readouterr().err.lower()
+
+
+def test_extract_missing_extra_one_line(tmp_path, monkeypatch, capsys):
+    from pitch_replay.extract import ExtractNotInstalled
+    video=tmp_path/'exists.mp4'; video.touch()
+    def missing(): raise ExtractNotInstalled('Install extraction support: pip install "pitch-replay[extract]"')
+    monkeypatch.setattr('pitch_replay.extract.require_extract',missing)
+    assert main(['extract',str(video),'-o',str(tmp_path/'out'),'--calibration','none.json'])==2
+    assert 'pip install' in capsys.readouterr().err

@@ -20,11 +20,16 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+extract = ["torch>=2.6", "rfdetr>=1.4,<2", "opencv-python-headless>=4.10,<5", "opencv-python>=4.10,<5", "scikit-learn>=1.6", "scipy>=1.15", "supervision==0.27.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not network'"
-markers = ["network: downloads open tracking data (opt in)", "slow: renderer performance check"]
+pythonpath = ["src"]
+addopts = "-m 'not network and not models'"
+markers = ["models: runs downloaded model weights (opt in)", "network: downloads open tracking data (opt in)", "slow: renderer performance check"]
 
 [project.scripts]
 pitch-replay = "pitch_replay.cli:main"
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

@@ -1,0 +1,41 @@
+import json
+import cv2
+import numpy as np
+import pytest
+from pitch_replay.export import render_video
+from pitch_replay.renderer import RenderOptions
+from pitch_replay.extract.pipeline import run_extract, ExtractConfig
+from pitch_replay.extract.detect import FakeDetector
+from pitch_replay.extract.calibration import KeyframeFlowMapper
+from pitch_replay.extract.video import VideoReader
+from pitch_replay.synthetic import synthetic_clip
+from pitch_replay.tracking import load_clip
+from test_calibration import calibration
+from synthetic_broadcast import make_broadcast
+
+def test_side_by_side_dimensions_and_frame_count(tmp_path):
+    p=tmp_path/'source.mp4'; hs,b=make_broadcast(synthetic_clip(1.1,10),p)
+    out=tmp_path/'tracking'
+    run_extract(p,out,ExtractConfig(detector=FakeDetector(b),mapper=KeyframeFlowMapper(calibration(hs,10,[0,10]))))
+    clip=load_clip(out)
+    video=render_video(clip,tmp_path/'out.mp4',RenderOptions(width=640,height=180),side_by_side=True)
+    with VideoReader(video) as r:
+        assert (r.info.width,r.info.height,r.info.n_frames)==(640,180,11)
+        im=r.read(0)
+        # Source green and replay's dark canvas must both be present.
+        assert im[:,:320].mean()!=pytest.approx(im[:,320:].mean(),abs=2)
+
+def test_side_by_side_missing_video_raises(tmp_path):
+    with pytest.raises(ValueError,match='source video'):
+        render_video(synthetic_clip(1),tmp_path/'out.mp4',side_by_side=True)
+    assert not (tmp_path/'out.mp4').exists()
+
+def test_side_by_side_source_window_offset(tmp_path):
+    p=tmp_path/'source.mp4'; w=cv2.VideoWriter(str(p),cv2.VideoWriter_fourcc(*'mp4v'),10,(160,90))
+    for f in range(20): w.write(np.full((90,160,3),(20,130,20) if f<10 else (180,20,20),np.uint8))
+    w.release()
+    c=synthetic_clip(.3,10); c.meta.source_video=str(p); c.meta.video_start_s=1
+    out=render_video(c,tmp_path/'out.mp4',RenderOptions(width=320,height=90,hud=False),side_by_side=True)
+    with VideoReader(out) as r:
+        # BGR left canvas should show the second (blue) half of the source.
+        assert r.read(0)[45,80,0]>140

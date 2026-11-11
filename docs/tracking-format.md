@@ -67,3 +67,23 @@ Raw files are scoped per provider/match; converted clip cache keys include
 are written in a temporary folder and renamed into the cache only when
 complete. SkillCorner detection flags come from kloppy when available,
 otherwise from its already cached raw feed; extrapolated data is not measured.
+
+Extraction uses the main broadcast camera convention: the **far touchline is
+at the top, y = −pitch_width/2**; the near touchline is at the bottom,
+y = +pitch_width/2. Landmark names containing `top` mean far/negative y,
+and `bottom` mean near/positive y. Left/right refer to the pitch diagram.
+
+One explicit ball exception: gaps of at most 0.4 seconds bounded by trusted
+ball detections in the same usable segment may be linearly interpolated.
+Those rows have `observed=True` and `confidence=0.5`; they participate in
+possession statistics. Longer gaps have no ball rows. Player carry-forward
+is always unobserved. Image boxes, when present, contain detections only,
+not these interpolated ball positions or carried player positions.
+
+Extracted metadata may also contain `source_video` (a local path string or
+null) and `video_start_s` (default 0.0), the source offset of tracking frame
+zero. Old folders without them retain those defaults. Optional `boxes.parquet`
+has image-space `frame, track_id, x1, y1, x2, y2`; frames are window-relative,
+IDs are final stitched identities, and ball uses ID 0. It is used only for
+source annotation, contains measured boxes only, and is not needed by the
+viewer or statistics.

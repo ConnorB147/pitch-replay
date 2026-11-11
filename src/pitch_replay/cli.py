@@ -48,7 +48,9 @@ def _parser():
         p.add_argument("folder", type=Path)
         if command == "render":
             p.add_argument("-o", type=Path, required=True)
-            p.add_argument("--size", default="1920x1080")
+            p.add_argument("--size")
+            p.add_argument("--side-by-side",action="store_true")
+            p.add_argument("--video",type=Path)
             p.add_argument("--start", type=float, default=0.0)
             p.add_argument("--end", type=float)
             p.add_argument("--trails", action="store_true")
@@ -56,7 +58,58 @@ def _parser():
             p.add_argument("--heatmap", choices=("home", "away"))
             p.add_argument("--no-hud", action="store_true")
             p.add_argument("--no-labels", action="store_true")
+    for command in ('calibrate','extract'):
+        p = sub.add_parser(command)
+        p.add_argument('video',type=Path)
+        p.add_argument('-o',type=Path,required=True)
+        p.add_argument('--start',type=float,default=0.)
+        p.add_argument('--end',type=float)
+        if command=='calibrate':
+            p.add_argument('--every',type=float,default=4.)
+        else:
+            group=p.add_mutually_exclusive_group(required=True)
+            group.add_argument('--calibration',type=Path)
+            group.add_argument('--pitch-weights',type=Path)
+            p.add_argument('--detector',choices=['rfdetr','ultralytics'],default='rfdetr')
+            p.add_argument('--detector-weights',type=Path)
+            p.add_argument('--model-size',default='nano')
+            p.add_argument('--resolution',type=int,default=768)
+            p.add_argument('--device',choices=['auto','mps','cuda','cpu'],default='auto')
+            p.add_argument('--no-cache',action='store_true')
     return parser
+
+
+def _extract_command(args):
+    if not args.video.is_file(): raise ValueError(f"Unreadable video: {args.video}")
+    from .extract import require_extract
+    require_extract()
+    from .extract.video import VideoReader
+    # Read the video first so an invalid source has one clear diagnostic.
+    with VideoReader(args.video,args.start,args.end) as reader:
+        if args.command=='calibrate':
+            from .extract.calibrate_ui import _run_calibrate
+            _run_calibrate(reader,args.o,args.every)
+            return
+    from .extract.calibration import load_calibration, KeyframeFlowMapper
+    from .extract.auto_pitch import KeypointModelMapper
+    from .extract.detect import RFDetrDetector, UltralyticsDetector
+    from .extract.pipeline import run_extract, ExtractConfig
+    mapper = KeyframeFlowMapper(load_calibration(args.calibration)) if args.calibration else KeypointModelMapper(args.pitch_weights,args.device)
+    if args.detector=='ultralytics':
+        if args.detector_weights is None: raise ValueError('--detector-weights required for ultralytics')
+        detector=UltralyticsDetector(args.detector_weights,args.device)
+    else:
+        detector=RFDetrDetector(args.model_size,args.resolution,args.device,weights=args.detector_weights)
+    cfg=ExtractConfig(args.start,args.end,args.device,detector,mapper)
+    def progress(stage,i,n):
+        print(f'{stage}: {i}/{n}',flush=True)
+    if args.no_cache:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix='pitch-replay-') as temp:
+            cfg.cache_dir=Path(temp)
+            run_extract(args.video,args.o,cfg,progress)
+    else:
+        run_extract(args.video,args.o,cfg,progress)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,8 +129,10 @@ def main(argv: list[str] | None = None) -> int:
                 run_viewer(clip)
         elif args.command == "import":
             save_clip(import_open_data(args.provider, args.match_id, args.start, args.end), args.o)
+        elif args.command in ('calibrate','extract'):
+            _extract_command(args)
         else:
-            dimensions = _size(args.size) if args.command == "render" else None
+            dimensions = _size(args.size or ("2560x720" if args.side_by_side else "1920x1080")) if args.command == "render" else None
             clip = load_clip(args.folder)
             if args.command == "view":
                 run_viewer(clip)
@@ -87,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
                 opts = RenderOptions(width=dimensions[0], height=dimensions[1], trails=args.trails,
                                      shape=args.shape, heatmap=args.heatmap,
                                      hud=not args.no_hud, labels=not args.no_labels)
-                render_video(clip, args.o, opts, args.start, args.end)
+                render_video(clip, args.o, opts, args.start, args.end,side_by_side=args.side_by_side,video=args.video)
         return 0
     except (ValueError, OSError, RuntimeError, KloppyError) as exc:
         print(f"pitch-replay: {' '.join(str(exc).split())}", file=sys.stderr)

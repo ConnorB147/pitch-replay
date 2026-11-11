@@ -110,18 +110,52 @@ is unknown when no observed player is near an observed ball. The nearest
 player heuristic and rough ownership-change pass counts are not reliable
 event annotations. A team needs three noncollinear observed players for a hull.
 
-This milestone has no footage extraction, source-video annotation or
-side-by-side compositing. The video extractor is coming in the next milestone.
-Its intended input is continuous wide-camera footage; close-ups and camera
-changes will need explicit handling. No named identity, offside or event
-recognition is implemented here.
+The optional extractor now supports assisted pitch calibration, shot cuts,
+RF-DETR detection, ByteTrack, team colours, ball paths and source annotation.
+Use a continuous main-camera wide shot and check the mapping; no named identity,
+offside or event recognition is implemented.
+
+## Extract your own clip
+
+```sh
+uv pip install -e ".[dev,extract]"
+uv run --extra extract pitch-replay calibrate YOUR_CLIP.mp4 -o build/calibration.json
+uv run --extra extract pitch-replay extract YOUR_CLIP.mp4 -o build/tracking --calibration build/calibration.json
+uv run pitch-replay view build/tracking
+uv run --extra extract pitch-replay render build/tracking -o build/side.mp4 --side-by-side
+```
+
+Bring your own footage; its rights are your responsibility. The far touchline
+is negative y, at the top of the rendered pitch; near is positive y. Calibration
+anchors default to every four seconds. [The walkthrough](docs/extract.md)
+explains controls, CPU/GPU selection, caches, optional model adapters and limits.
+Side-by-side export defaults to 2560×720 and uses numpy composition with the
+same stock FFmpeg/libx264 pipe as pitch-only export. [Extension examples](docs/extending.md)
+cover detectors, pitch mappers, stats and renderer layers.
+
+## Licence and troubleshooting
+
+The project is MIT. Neither the default nor extract install imports a GPL/AGPL
+Python dependency. LGPL pygame-ce is allowed; the GPL FFmpeg executable runs as
+a separate program and has its own redistribution obligations. No model weights
+or footage are bundled. [Dependency licences](docs/dependencies.md) include the
+optional environment. User-installed AGPL adapters are a separate explicit opt-in.
+
+On some macOS setups files in `.venv` are hidden, so Python ignores an editable
+install's `.pth` file and reports `No module named pitch_replay`. Run
+`uv run --no-editable --extra extract ...` (omit `--extra extract` for the viewer).
+Pytest also sets `pythonpath = ["src"]`. `uv run` synchronizes selected extras;
+use `--extra extract` or `--no-sync` after installing extraction dependencies.
+For headless windows set `SDL_VIDEODRIVER=dummy`; interactive calibration still
+needs a normal display.
 
 ## Development
 
 Run the tests from the repository root:
 
 ```sh
-SDL_VIDEODRIVER=dummy uv run pytest -q
+SDL_VIDEODRIVER=dummy uv run --extra extract pytest -q
+uv run --extra extract pytest -m models -q
 uv run pytest -m network -q
 ```
 
@@ -132,3 +166,7 @@ imageio-ffmpeg 0.8.1; resolved versions are in `uv.lock`.
 
 MIT project licence. Dependency licences and the bundled encoder details are
 listed in [docs/dependencies.md](docs/dependencies.md).
+
+Non-editable development runs watch `src/**/*.py` in uv's build cache key, so
+source changes rebuild the local wheel. If an older cached install persists,
+run `uv pip install --refresh-package pitch-replay --reinstall-package pitch-replay ".[dev,extract]"`.

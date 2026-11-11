@@ -66,6 +66,8 @@ class MatchMeta:
     pitch_length: float = 105.0
     pitch_width: float = 68.0
     format_version: int = FORMAT_VERSION
+    source_video: str | None = None
+    video_start_s: float = 0.0
 
 
 def validate_frames(frames: pd.DataFrame, meta: MatchMeta) -> pd.DataFrame:
@@ -115,6 +117,7 @@ class Clip:
     """Validated clip. Treat frames as immutable; build a new Clip after edits."""
     meta: MatchMeta
     frames: pd.DataFrame
+    _folder: Path | None = field(default=None, init=False, repr=False)
     _index: dict = field(init=False, repr=False)
     _empty: pd.DataFrame = field(init=False, repr=False)
     _usable: np.ndarray = field(init=False, repr=False)
@@ -148,6 +151,7 @@ def save_clip(clip: Clip, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "match.json").write_text(json.dumps(asdict(clip.meta), indent=2) + "\n")
     frames.to_parquet(folder / "frames.parquet", index=False)
+    clip._folder = folder.resolve()
 
 
 def load_clip(folder: Path) -> Clip:
@@ -161,7 +165,9 @@ def load_clip(folder: Path) -> Clip:
         data["home"] = TeamMeta(**data["home"])
         data["away"] = TeamMeta(**data["away"])
         data["segments"] = [Segment(**s) for s in data["segments"]]
-        return Clip(MatchMeta(**data), pd.read_parquet(folder / "frames.parquet"))
+        clip = Clip(MatchMeta(**data), pd.read_parquet(folder / "frames.parquet"))
+        clip._folder = folder.resolve()
+        return clip
     except TrackingFormatError:
         raise
     except (OSError, ValueError, TypeError, KeyError) as exc:

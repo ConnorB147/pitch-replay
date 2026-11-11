@@ -1,0 +1,70 @@
+import cv2
+import numpy as np
+import pandas as pd
+from pitch_replay.extract.teams import assign_roles, track_colours
+from pitch_replay.extract.video import VideoReader
+from pitch_replay.synthetic import synthetic_clip
+from synthetic_broadcast import make_broadcast
+from pitch_replay.tracking import DEFAULT_TEAM_COLOURS
+
+def lab(rgb):
+    return cv2.cvtColor(np.array([[rgb]],np.float32)/255,cv2.COLOR_RGB2LAB)[0,0]
+
+def squads(extra=None):
+    colours=pd.DataFrame([(i,*lab((230,57,70) if i<11 else (42,111,219))) for i in range(1,21)],columns=['track_id','L','a','b'])
+    positions=pd.DataFrame([(0,i,-25 if i<11 else 25,0) for i in range(1,21)],columns=['frame','track_id','x','y'])
+    if extra:
+        colour,x=extra
+        colours.loc[len(colours)]=[21,*lab(colour)]
+        positions.loc[len(positions)]=[0,21,x,0]
+    return colours,positions
+
+def test_two_kits_split_cleanly():
+    c,p=squads(); roles,meta=assign_roles(c,p)
+    r=roles.set_index('track_id').role
+    assert r.loc[1:10].eq('home').all() and r.loc[11:20].eq('away').all()
+    assert meta['home_colour'].startswith('#') and meta['home_colour']!=meta['away_colour']
+
+def test_referee_outlier_in_midfield():
+    c,p=squads(((255,220,30),0)); r,_=assign_roles(c,p)
+    assert r.set_index('track_id').role.loc[21]=='referee'
+
+def test_goalkeeper_outlier_joins_side_team():
+    c,p=squads(((255,220,30),-48)); r,_=assign_roles(c,p)
+    assert r.set_index('track_id').role.loc[21]=='home'
+
+def test_off_pitch_tracks_dropped():
+    c,p=squads(); p.loc[p.track_id==1,'y']=37
+    r,_=assign_roles(c,p); assert 1 not in r.track_id.values
+
+def test_similar_kits_fall_back_to_unknown():
+    c,p=squads(); c[['L','a','b']]=[50,2,3]
+    r,m=assign_roles(c,p)
+    assert r.role.eq('unknown').all()
+    assert m=={'home_colour':DEFAULT_TEAM_COLOURS['home'],'away_colour':DEFAULT_TEAM_COLOURS['away']}
+
+def test_fewer_than_six_tracks_unknown():
+    c,p=squads(); r,_=assign_roles(c.iloc[:5],p[p.track_id<=5]); assert r.role.eq('unknown').all()
+
+def test_detector_class_overrides_colour():
+    c,p=squads(); p['cls']='person'; p.loc[p.track_id==1,'cls']='referee'; p.loc[p.track_id==20,'cls']='goalkeeper'
+    r,_=assign_roles(c,p); r=r.set_index('track_id').role
+    assert r[1]=='referee' and r[20]=='away'
+
+def test_track_colours_ignore_grass(tmp_path):
+    path=tmp_path/'fake.mp4'; _,b=make_broadcast(synthetic_clip(1,10),path)
+    # Box width includes grass; torso extraction and masking should retain the kit.
+    b['x1']-=6; b['x2']+=6
+    with VideoReader(path) as reader: c=track_colours(b,reader)
+    for r in c.itertuples():
+        expected=lab((230,57,70) if r.track_id<=11 else (42,111,219) if r.track_id<=22 else (247,201,72) if r.track_id==23 else (255,255,255))
+        assert np.linalg.norm(np.array([r.L,r.a,r.b])-expected)<15
+
+
+def test_identical_player_kits_with_special_kits_unknown():
+    c,p=squads()
+    c[['L','a','b']]=[50,60,30]
+    for tid,x in [(21,-48),(22,0)]:
+        c.loc[len(c)]=[tid,10,0,0]; p.loc[len(p)]=[0,tid,x,0]
+    r,_=assign_roles(c,p)
+    assert r.role.eq('unknown').all()
