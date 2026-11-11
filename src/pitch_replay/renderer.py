@@ -7,6 +7,7 @@ import skia
 
 from . import stats
 from .tracking import Clip
+from .colours import display_colours
 
 
 @dataclass
@@ -21,6 +22,7 @@ class RenderOptions:
     hud: bool = True
     selected_track: int | None = None
     playback_speed: float = 1.0
+    compact_hud: bool = False
 
 
 def _colour(hex_colour, alpha=1.0):
@@ -57,8 +59,7 @@ class _TrackSamples:
 class Renderer:
     def __init__(self, clip: Clip):
         self.clip = clip
-        self.colours = {"home": clip.meta.home.colour, "away": clip.meta.away.colour,
-                        "referee": "#F7C948", "unknown": "#9AA7B2", "ball": "#FFFFFF"}
+        self.colours = display_colours({"home": clip.meta.home.colour, "away": clip.meta.away.colour})
         self._font = _typeface(("Helvetica Neue", "Arial", "DejaVu Sans", "Liberation Sans", "sans-serif"))
         self._mono = _typeface(("Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"))
         self._static = {}
@@ -80,11 +81,12 @@ class Renderer:
     def _geometry(self, opts):
         if opts.width <= 0 or opts.height <= 0:
             raise ValueError("image dimensions must be positive")
-        available = opts.width * (.74 if opts.hud else 1)
-        margin = min(available * .055, opts.height * .10)
+        available = opts.width * (.74 if opts.hud and not opts.compact_hud else 1)
+        height = opts.height * (.91 if opts.hud and opts.compact_hud else 1)
+        margin = min(available * .025, height * .025) if opts.compact_hud else min(available * .055, height * .10)
         scale = min((available - 2 * margin) / self.clip.meta.pitch_length,
-                    (opts.height - 2 * margin) / self.clip.meta.pitch_width)
-        return available / 2, opts.height / 2, scale, available
+                    (height - 2 * margin) / self.clip.meta.pitch_width)
+        return available / 2, height / 2, scale, available
 
     def pitch_to_px(self, x: float, y: float, opts: RenderOptions) -> tuple[float, float]:
         cx, cy, scale, _ = self._geometry(opts)
@@ -95,7 +97,7 @@ class Renderer:
                           _paint(_colour(colour)))
 
     def _pitch_layer(self, opts):
-        key = (opts.width, opts.height, opts.hud)
+        key = (opts.width, opts.height, opts.hud, opts.compact_hud)
         if key in self._static:
             return self._static[key]
         surface = skia.Surface(opts.width, opts.height)
@@ -198,7 +200,11 @@ class Renderer:
             x, y = self.pitch_to_px(row.x, row.y, opts)
             r = radius * (.60 if row.role == "ball" else 1)
             colour = self.colours[row.role]
-            if row.observed:
+            if row.role=='unknown':
+                box=skia.Rect.MakeXYWH(x-r,y-r,2*r,2*r)
+                canvas.drawRect(box,_paint(_colour("#0A1720"),max(3,4*unit)))
+                canvas.drawRect(box,_paint(_colour(colour,1 if row.observed else .35),max(1,2*unit)))
+            elif row.observed:
                 canvas.drawCircle(x, y, r + max(1, unit * 2), _paint(_colour("#0A1720")))
                 canvas.drawCircle(x, y, r, _paint(_colour(colour)))
             else:
@@ -213,7 +219,8 @@ class Renderer:
         if self.clip.meta.n_frames and not self.clip.usable(frame):
             canvas.drawRect(skia.Rect.MakeXYWH(0, 0, available, opts.height), _paint(_colour("#050B10", .60)))
         if opts.hud:
-            self._draw_hud(canvas, frame, opts, available)
+            if opts.compact_hud: self._draw_compact_hud(canvas,frame,opts)
+            else: self._draw_hud(canvas, frame, opts, available)
         rgba = surface.makeImageSnapshot().toarray(colorType=skia.ColorType.kRGBA_8888_ColorType)
         return np.ascontiguousarray(rgba[:, :, :3])
 
@@ -229,11 +236,11 @@ class Renderer:
         minutes, remainder = divmod(tenths, 600)
         clock = f"{minutes:02d}:{remainder / 10:04.1f}"
         self._text(canvas, clock, x, y + 85 * u, 54 * u, mono=True)
-        self._text(canvas, f"{opts.playback_speed:g}x  /  {'camera away' if self.clip.meta.n_frames and not self.clip.usable(frame) else 'tracking replay'}",
+        self._text(canvas, f"{opts.playback_speed:g}x  /  {self._status_text(frame)}",
                    x, y + 124 * u, 19 * u, "#9DB4BF")
         for i, (role, team) in enumerate((("home", self.clip.meta.home), ("away", self.clip.meta.away))):
             ty = y + (206 + i * 48) * u
-            canvas.drawCircle(x + 6 * u, ty - 6 * u, 6 * u, _paint(_colour(team.colour)))
+            canvas.drawCircle(x + 6 * u, ty - 6 * u, 6 * u, _paint(_colour(self.colours[role])))
             self._text(canvas, team.name, x + 26 * u, ty, 25 * u)
         self._text(canvas, "POSSESSION", x, y + 336 * u, 18 * u, "#9DB4BF")
         index = max(0, min(frame, self.clip.meta.n_frames - 1))
@@ -262,6 +269,28 @@ class Renderer:
                 self._text(canvas, f"{distance:.1f} m", x, y + 701 * u, 27 * u, mono=True)
         self._text(canvas, "while on screen", x, opts.height - 99 * u, 20 * u, "#9DB4BF")
         self._text(canvas, "faded rings = unobserved", x, opts.height - 64 * u, 16 * u, "#728B98")
+
+    def _status_text(self,frame):
+        if not self.clip.meta.n_frames or self.clip.usable(frame): return 'tracking replay'
+        reason=next((s.reason for s in self.clip.meta.segments if s.start_frame<=frame<=s.end_frame),None)
+        return 'no pitch mapping' if reason=='mapping' else 'camera away'
+
+    def _draw_compact_hud(self,canvas,frame,opts):
+        u=min(opts.width/1920,opts.height/1080)
+        y=opts.height-65*u
+        tenths=round(max(0,frame)/self.clip.meta.fps*10)
+        minutes,remainder=divmod(tenths,600)
+        self._text(canvas,f'{minutes:02d}:{remainder/10:04.1f}',35*u,y,34*u,mono=True)
+        self._text(canvas,self._status_text(frame),35*u,y+30*u,18*u,'#9DB4BF')
+        index=max(0,min(frame,self.clip.meta.n_frames-1))
+        shares=self._shares[index] if len(self._shares) else (0.,0.)
+        passes=self._passes[index] if len(self._passes) else (0,0)
+        x,w=opts.width*.3,opts.width*.4
+        self._text(canvas,f'{self.clip.meta.home.name} {shares[0]:.0%}  /  {shares[1]:.0%} {self.clip.meta.away.name}',x,y-15*u,23*u)
+        canvas.drawRect(skia.Rect.MakeXYWH(x,y,w,8*u),_paint(_colour(self.colours['away'])))
+        if sum(shares): canvas.drawRect(skia.Rect.MakeXYWH(x,y,w*shares[0],8*u),_paint(_colour(self.colours['home'])))
+        self._text(canvas,f'PASSES  {passes[0]} / {passes[1]}',opts.width*.76,y,25*u,mono=True)
+        self._text(canvas,'while on screen',opts.width*.76,y+30*u,18*u,'#9DB4BF')
 
     def track_at_px(self, frame: int, px: float, py: float, opts: RenderOptions) -> int | None:
         unit = min(opts.width / 1920, opts.height / 1080)

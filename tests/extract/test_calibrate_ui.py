@@ -25,7 +25,8 @@ def test_remove(session):
 def test_status_reports_fit_after_four_points(session):
     for n in ['left_corner_far','right_corner_far','left_corner_near','right_corner_near']:
         session.select_landmark(n); session.place(*LANDMARKS[n])
-    assert session.status()[0]['residual_m'] < .001
+    assert np.isnan(session.status()[0]['residual_m'])
+    assert session.status()[0]['state']=='fitted'
     assert session.status()[100]['error']
 
 def test_resume_from_existing(session):
@@ -76,3 +77,49 @@ def test_preview_edits_cannot_modify_another_keyframe(session):
     assert session.calibration.keyframes[session.current].points['centre_spot']==(10,20)
     session.remove_on_frame(2,'centre_spot')
     assert session.calibration.keyframes[session.current].points['centre_spot']==(10,20)
+
+def test_auto_advance_and_tab_skip_aliases(session):
+    order=[]
+    for i in range(8):
+        order.append(session.active_landmark); session.place(i,i)
+    assert len({LANDMARKS[n] for n in order})==len(order)
+    session.select_landmark('halfway_top')
+    assert session.active_landmark=='halfway_far'
+    session.cycle_landmark()
+    assert session.active_landmark=='halfway_near'
+
+def test_backspace_undoes_last_placement(session):
+    session.select_landmark('centre_spot'); session.place(1,2)
+    session.place(3,4)
+    session.undo()
+    assert session.calibration.keyframes[0].points=={'centre_spot':(1.,2.)}
+    session.undo()
+    assert session.calibration.keyframes[0].points=={}
+
+def test_click_mapping_letterbox_zoom_and_pan():
+    from pitch_replay.extract.calibrate_ui import ImageViewport
+    view=ImageViewport((1920,1080),(10,50,800,600))
+    assert view.to_image((410,350))==pytest.approx((960,540))
+    assert view.to_image((410,60)) is None  # letterbox
+    point=(1000,700)
+    pixel=view.to_screen(point)
+    view.zoom_at(pixel,2)
+    assert view.to_image(pixel)==pytest.approx(point)
+    view.pan(50,-30)
+    assert view.to_image(view.to_screen(point))==pytest.approx(point)
+
+def test_nudge_confirms_point(session):
+    k=session.calibration.keyframes[0]; k.points={'centre_spot':(1,2)}; k.confirmed=[]
+    session.nudge(1,-1)
+    assert k.points['centre_spot']==(2,1) and k.confirmed==['centre_spot']
+
+def test_loop_decodes_frame_once_and_only_refits_edits(tmp_path,monkeypatch):
+    from pitch_replay.extract.calibrate_ui import _run_calibrate
+    from pitch_replay.extract.video import VideoReader
+    monkeypatch.setenv('SDL_VIDEODRIVER','dummy')
+    path=tmp_path/'tiny.mp4'; make_broadcast(synthetic_clip(.4,10),path)
+    calls=[]; original=VideoReader.read
+    def read(self,f): calls.append(f); return original(self,f)
+    monkeypatch.setattr(VideoReader,'read',read)
+    with VideoReader(path) as r: _run_calibrate(r,tmp_path/'c.json',max_frames=4)
+    assert calls==[0]

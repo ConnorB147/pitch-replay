@@ -48,14 +48,13 @@ def clean_tracks(pos: pd.DataFrame, fps: float, segments: list[Segment], smooth_
             xy = g[['x','y']].to_numpy(dtype=float)
             frames = g.frame.to_numpy()
             keep = np.ones(len(g),bool)
-            previous = 0
-            for i in range(1,len(g)):
-                speed = np.linalg.norm(xy[i]-xy[previous])*fps/(frames[i]-frames[previous])
-                if speed>max_speed:
-                    keep[i]=False
-                else: previous=i
+            # Test the two immediate neighbours independently. A bad first
+            # measurement must not become the reference for the whole track.
+            for i in range(len(g)):
+                neighbours=[j for j in (i-1,i+1) if 0<=j<len(g)]
+                keep[i]=not neighbours or not all(np.linalg.norm(xy[i]-xy[j])*fps/abs(frames[i]-frames[j])>max_speed for j in neighbours)
             g=g.loc[keep].copy()
-            if g.empty: continue
+            if len(g)<3: continue
             g['observed']=True
             if 'confidence' not in g: g['confidence']=1.
             # Never smooth across missing frames, cuts or rejected jumps.
@@ -65,7 +64,7 @@ def clean_tracks(pos: pd.DataFrame, fps: float, segments: list[Segment], smooth_
             pieces.append(g)
             last=g.iloc[-1]
             count=min(round(carry_s*fps),s.end_frame-int(last.frame))
-            if count>0:
+            if count>0 and len(g)/fps>=.4:
                 carried=pd.DataFrame([last.to_dict() for _ in range(count)])
                 carried['frame']=np.arange(int(last.frame)+1,int(last.frame)+count+1)
                 carried['observed']=False; carried['confidence']=0.

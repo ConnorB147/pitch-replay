@@ -39,3 +39,15 @@ def test_side_by_side_source_window_offset(tmp_path):
     with VideoReader(out) as r:
         # BGR left canvas should show the second (blue) half of the source.
         assert r.read(0)[45,80,0]>140
+
+def test_side_by_side_defaults_to_3840_and_annotates_after_resize(tmp_path,monkeypatch):
+    import pitch_replay.extract.annotate as ann
+    import pitch_replay.export as exp
+    p=tmp_path/'source.mp4'; make_broadcast(synthetic_clip(.2,10),p,size=(320,180))
+    c=synthetic_clip(.2,10); c.meta.source_video=str(p)
+    seen=[]; original=ann.annotate_frame
+    def record(image,*a,**kw): seen.append(image.shape); return original(image,*a,**kw)
+    monkeypatch.setattr(ann,'annotate_frame',record)
+    out=exp.render_video(c,tmp_path/'side.mp4',side_by_side=True)
+    with VideoReader(out) as reader: assert (reader.info.width,reader.info.height)==(3840,1080)
+    assert seen==[(1080,1920,3)]*2

@@ -15,8 +15,9 @@ def track_colours(tracks: pd.DataFrame, reader: VideoReader, samples_per_track: 
             row = g.iloc[i]
             requests.setdefault(int(row.frame),[]).append((int(tid),row))
     samples = {int(t):[] for t in tracks.track_id.unique()}
-    for f,rows in sorted(requests.items()):
-        image = reader.read(f)
+    for f,image in reader:
+        rows = requests.get(f)
+        if rows is None: continue
         h,w = image.shape[:2]
         for tid,r in rows:
             bw,bh = r.x2-r.x1,r.y2-r.y1
@@ -40,7 +41,9 @@ def assign_roles(colours: pd.DataFrame, positions: pd.DataFrame, pitch_length: f
                  pitch_width: float = 68.) -> tuple[pd.DataFrame,dict]:
     defaults = {'home_colour':DEFAULT_TEAM_COLOURS['home'],'away_colour':DEFAULT_TEAM_COLOURS['away']}
     med = positions.groupby('track_id')[['x','y']].median()
-    allowed = med.index[(med.x.abs()<=pitch_length/2+2)&(med.y.abs()<=pitch_width/2+2)]
+    outside=(positions.x.abs()>pitch_length/2)|(positions.y.abs()>pitch_width/2)
+    fraction=outside.groupby(positions.track_id).mean()
+    allowed = med.index[(med.x.abs()<=pitch_length/2+.5)&(med.y.abs()<=pitch_width/2+.5)&(fraction<=.5)]
     c = colours.loc[colours.track_id.isin(allowed)].dropna(subset=['L','a','b']).drop_duplicates('track_id')
     result = pd.DataFrame({'track_id':allowed,'role':'unknown'})
     if len(allowed)<6 or len(c)<6: return result,defaults
@@ -56,7 +59,11 @@ def assign_roles(colours: pd.DataFrame, positions: pd.DataFrame, pitch_length: f
         return result,defaults
     labels = pd.Series(km.labels_,index=c.track_id)
     dist = np.linalg.norm(features-centres[km.labels_],axis=1)
-    outlier = pd.Series(dist>np.percentile(dist,90)+1e-6,index=c.track_id)
+    # Robust spread per kit; no fixed quota of players becomes referees.
+    spread=np.array([np.median(dist[km.labels_==i]) for i in range(2)])
+    threshold=np.maximum(15.,4*spread)
+    distances=np.linalg.norm(features[:,None,:]-centres[None,:,:],axis=2)
+    outlier = pd.Series((distances>threshold[None,:]).all(axis=1),index=c.track_id)
     # Prefer explicit timestamps; the pipeline supplies t. Otherwise fps may be in attrs.
     if 't' in positions:
         early = positions.loc[positions.t<positions.t.min()+1]

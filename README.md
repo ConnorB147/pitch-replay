@@ -129,8 +129,14 @@ Bring your own footage; its rights are your responsibility. The far touchline
 is negative y, at the top of the rendered pitch; near is positive y. Calibration
 anchors default to every four seconds. [The walkthrough](docs/extract.md)
 explains controls, CPU/GPU selection, caches, optional model adapters and limits.
-Side-by-side export defaults to 2560×720 and uses numpy composition with the
-same stock FFmpeg/libx264 pipe as pitch-only export. [Extension examples](docs/extending.md)
+Side-by-side export defaults to 3840×1080 and uses numpy composition with the
+same stock FFmpeg/libx264 pipe as pitch-only export. Each pane is 1920×1080;
+source annotations are drawn after resizing and the pitch has a compact HUD.
+Display colours preserve readable contrast; original kit colours stay in metadata.
+Pre-placed calibration points require clicks, nudges or Enter confirmation.
+Geometric validation rejects degenerate/reflected fits and high leave-one-out
+error; four-point fits and one-sided propagation report unknown error.
+Unusable segments distinguish camera-away shots from missing pitch mapping. [Extension examples](docs/extending.md)
 cover detectors, pitch mappers, stats and renderer layers.
 
 ## Licence and troubleshooting

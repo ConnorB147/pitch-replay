@@ -32,3 +32,14 @@ def test_short_segment_is_unusable(tmp_path):
 
 def test_slow_pan_is_not_a_cut(tmp_path):
     with VideoReader(source(tmp_path)) as r: assert len(find_segments(r))==1
+
+
+def test_cut_between_grass_shots_resets_tracking(tmp_path):
+    p=source(tmp_path); q=tmp_path/'zoom.mp4'
+    writer=cv2.VideoWriter(str(q),cv2.VideoWriter_fourcc(*'mp4v'),10,(960,540))
+    with VideoReader(p) as r:
+        for f,im in r:
+            writer.write(cv2.resize(im[180:360,320:640],(960,540)) if 20<=f<40 else im)
+    writer.release()
+    with VideoReader(q) as r: segs=find_segments(r)
+    assert [s.start_frame for s in segs]==[0,20,40]

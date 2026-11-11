@@ -1,4 +1,4 @@
-"""MIT supervision 0.27.0 ByteTrack, reset on every shot segment."""
+"""MIT supervision ByteTrack, reset on every shot segment."""
 import numpy as np
 import pandas as pd
 import supervision as sv

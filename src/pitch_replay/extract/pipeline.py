@@ -61,8 +61,8 @@ def mapping_segments(mappings, shots):
         for f in range(start+1,s.end_frame+1):
             usable=bool(s.usable and mappings[f].usable)
             if usable!=previous:
-                result.append(Segment(start,f-1,previous)); start=f; previous=usable
-        result.append(Segment(start,s.end_frame,previous))
+                result.append(Segment(start,f-1,previous,None if previous else 'shot' if not s.usable else 'mapping')); start=f; previous=usable
+        result.append(Segment(start,s.end_frame,previous,None if previous else 'shot' if not s.usable else 'mapping'))
     return result
 
 
@@ -76,11 +76,16 @@ def run_extract(video: Path, out_dir: Path, config: ExtractConfig,
                 progress: Callable[[str,int,int],None] | None = None) -> Clip:
     if config.mapper is None: raise CalibrationError('calibration or pitch weights are required')
     out_dir=Path(out_dir); out_dir.mkdir(parents=True,exist_ok=True)
+    _recover_artifacts(out_dir)
     cache=Path(config.cache_dir) if config.cache_dir is not None else out_dir/'.cache'
     cache.mkdir(parents=True,exist_ok=True)
     timings={}
     with VideoReader(video,config.start_s,config.end_s) as reader:
         n,fps=reader.info.n_frames,reader.info.fps
+        mapper=config.mapper
+        if isinstance(mapper,KeyframeFlowMapper):
+            if not np.isclose(fps,mapper.calibration.fps,rtol=.001):
+                raise CalibrationError(f'calibration fps {mapper.calibration.fps:g} does not match video fps {fps:g}')
         def stage(name,fn):
             if progress: progress(name,0,n)
             then=time.perf_counter(); result=fn(); elapsed=time.perf_counter()-then
@@ -104,15 +109,7 @@ def run_extract(video: Path, out_dir: Path, config: ExtractConfig,
             return result
         dets=stage('detections',detections)
         tracks=stage('people tracks',lambda:track_people(dets,fps,shots))
-        mapper=config.mapper
-        if isinstance(mapper,KeyframeFlowMapper):
-            c=mapper.calibration
-            shifted=Calibration(c.video,c.fps,c.pitch_length,c.pitch_width,
-                [Keyframe(k.frame-reader.first,k.points) for k in c.keyframes if reader.first<=k.frame<reader.first+n])
-            if not shifted.keyframes:
-                raise CalibrationError('calibration has no keyframes inside the requested video window')
-            mapper=KeyframeFlowMapper(shifted,mapper.max_gap_s,mapper.max_extrapolate_s,mapper.max_error_m)
-            mapper.boxes=tracks
+        if isinstance(mapper,KeyframeFlowMapper): mapper.boxes=tracks
         mapping_key=_key(source,mapper,shots,tracks,Path(__file__).with_name('calibration.py').read_text(),
                          Path(__file__).with_name('auto_pitch.py').read_text(),
                          Path(__file__).with_name('homography.py').read_text(),
@@ -123,7 +120,8 @@ def run_extract(video: Path, out_dir: Path, config: ExtractConfig,
                 with np.load(map_path,allow_pickle=False) as data:
                     return [FrameMapping(H if valid else None,float(error),bool(valid),int(sid))
                             for H,error,valid,sid in zip(data['H'],data['error'],data['usable'],data['sid'])]
-            result=mapper.map_frames(reader,shots)
+            result=(_map_assisted_window(mapper,reader,shots,tracks) if isinstance(mapper,KeyframeFlowMapper)
+                    else mapper.map_frames(reader,shots))
             if len(result)!=n: raise CalibrationError('pitch mapper returned wrong frame count')
             # Enforce shot masks even for third-party mappers, and supply cut IDs.
             for sid,s in enumerate(shots):
@@ -148,7 +146,7 @@ def run_extract(video: Path, out_dir: Path, config: ExtractConfig,
                 if f not in sid_by_frame: continue
                 xy=project(mappings[f].H,np.column_stack(((g.x1+g.x2)/2,g.y2)))
                 for r,(x,y) in zip(g.itertuples(),xy):
-                    if np.isfinite([x,y]).all() and abs(x)<=length/2+2 and abs(y)<=width/2+2:
+                    if np.isfinite([x,y]).all():
                         rows.append((int(f),int(r.track_id),x,y,r.confidence,r.cls,sid_by_frame[f],int(r.track_id)))
             p=pd.DataFrame(rows,columns=['frame','track_id','x','y','confidence','cls','segment_id','original_track_id'])
             # Mapping gaps must not let a track identity continue through an untrusted span.
@@ -158,14 +156,23 @@ def run_extract(video: Path, out_dir: Path, config: ExtractConfig,
             p['t']=p.frame/fps
             return p
         pos=stage('projection',positions)
+        colour_key=_key(source,tracks,Path(__file__).with_name('teams.py').read_text())
+        colour_path=cache/f'colours-{colour_key}.parquet'
+        def sample_colours():
+            if colour_path.exists(): return pd.read_parquet(colour_path)
+            sampled=track_colours(tracks,reader)
+            _atomic_parquet(sampled,colour_path)
+            return sampled
+        sampled=stage('torso colours',sample_colours)
         def teams():
             # Colour samples use original image-track IDs, then map to trusted runs.
-            sampled=track_colours(tracks,reader)
             links=pos[['track_id','original_track_id']].drop_duplicates()
             colour=links.merge(sampled,left_on='original_track_id',right_on='track_id',suffixes=('','_image'))
             return assign_roles(colour[['track_id','L','a','b']],pos,length,width)
         roles,colours=stage('roles',teams)
-        pos=pos.loc[pos.track_id.isin(roles.track_id)].copy()
+        # Preserve all finite projections for whole-track off-pitch evidence;
+        # only censor individual rows after tracks have been accepted.
+        pos=pos.loc[pos.track_id.isin(roles.track_id) & (pos.x.abs()<=length/2+2) & (pos.y.abs()<=width/2+2)].copy()
         stitched=stage('stitching',lambda:stitch_tracks(pos,roles,fps))
         cleaned=stage('clean-up',lambda:clean_tracks(stitched,fps,segments))
         ball_dets=dets.copy(deep=False)
@@ -211,14 +218,32 @@ def run_extract(video: Path, out_dir: Path, config: ExtractConfig,
         errors=[m.error_m for m in mappings if m.usable and np.isfinite(m.error_m)]
         report={'usable_frames':sum(m.usable for m in mappings),'n_frames':n,
                 'people_tracks':int(clip.frames.loc[clip.frames.role.ne('ball'),'track_id'].nunique()),
-                'ball_frames':len(ball),'mean_calibration_error_m':float(np.mean(errors)) if errors else None,
+                'ball_frames':len(ball),'unknown_error_frames':sum(m.usable and not np.isfinite(m.error_m) for m in mappings),'mean_calibration_error_m':float(np.mean(errors)) if errors else None,
                 'seconds_by_stage':timings}
         (cache/'report.json').write_text(json.dumps(report,indent=2)+'\n')
         if progress:
             error=f'{report["mean_calibration_error_m"]:.3f} m' if errors else 'unknown'
             progress(f'usable {report["usable_frames"]}/{n}; people tracks {report["people_tracks"]}; '
-                     f'ball frames {len(ball)}; mean calibration error {error}',n,n)
+                     f'ball frames {len(ball)}; mean calibration error {error}; unknown error {report["unknown_error_frames"]} frames',n,n)
         return clip
+
+
+def _map_assisted_window(mapper, reader, shots, tracks):
+    """Retain bracketing source anchors, and discover cuts outside the output window."""
+    c=mapper.calibration
+    first,last=reader.first,reader.first+reader.info.n_frames-1
+    left=max((k.frame for k in c.keyframes if k.frame<first),default=first)
+    right=min((k.frame for k in c.keyframes if k.frame>last),default=last)
+    if first==0 and left==0 and right==last:
+        return mapper.map_frames(reader,shots)
+    with VideoReader(reader.path,left/c.fps,(right+1)/c.fps) as extended:
+        shifted=Calibration(c.video,c.fps,c.pitch_length,c.pitch_width,
+            [Keyframe(k.frame-left,k.points,k.confirmed) for k in c.keyframes if left<=k.frame<=right])
+        local=KeyframeFlowMapper(shifted,mapper.max_gap_s,mapper.max_extrapolate_s,mapper.max_error_m)
+        local.boxes=tracks.assign(frame=tracks.frame+first-left)
+        segments=find_segments(extended)
+        mapped=local.map_frames(extended,segments)
+        return mapped[first-left:first-left+reader.info.n_frames]
 
 
 def _publish_artifacts(staging, out_dir):
@@ -228,16 +253,48 @@ def _publish_artifacts(staging, out_dir):
     be atomic against a concurrent reader or process kill on every platform.
     """
     names=('match.json','frames.parquet','boxes.parquet')
-    backup=staging/'previous'; backup.mkdir()
+    backup=Path(tempfile.mkdtemp(prefix='.previous-extract-',dir=out_dir))
     existed=set()
-    for name in names:
-        if (out_dir/name).exists():
-            shutil.copy2(out_dir/name,backup/name)
-            existed.add(name)
+    try:
+        for name in names:
+            if (out_dir/name).exists():
+                shutil.copy2(out_dir/name,backup/name)
+                existed.add(name)
+    except BaseException:
+        shutil.rmtree(backup)
+        raise
+    (backup/'manifest.json').write_text(json.dumps({'existed':sorted(existed)}))
     try:
         for name in names: (staging/name).replace(out_dir/name)
+        # Record commit before deleting any backup member. Recovery must never
+        # restore only the leftovers from interrupted successful cleanup.
+        committed=backup/'committed.json'
+        committed.write_text(json.dumps({'existed':sorted(existed),'committed':True}))
+        committed.replace(backup/'manifest.json')
     except BaseException:
+        # Rename, rather than re-serialize/copy, the preserved complete files.
+        # If restoration is interrupted the remaining backups survive staging
+        # cleanup and are discoverable on the next run.
         for name in names:
-            if name in existed: shutil.copy2(backup/name,out_dir/name)
+            if name in existed: (backup/name).replace(out_dir/name)
             else: (out_dir/name).unlink(missing_ok=True)
+        shutil.rmtree(backup)
         raise
+    shutil.rmtree(backup)
+
+
+def _recover_artifacts(out_dir):
+    """Recover a publication whose rollback or process was interrupted."""
+    for backup in sorted(Path(out_dir).glob('.previous-extract-*')):
+        manifest=backup/'manifest.json'
+        if not manifest.exists():
+            # No files were published before the complete backup manifest.
+            shutil.rmtree(backup); continue
+        state=json.loads(manifest.read_text())
+        if state.get('committed'):
+            shutil.rmtree(backup); continue
+        existed=set(state['existed'])
+        for name in ('match.json','frames.parquet','boxes.parquet'):
+            if (backup/name).exists(): (backup/name).replace(Path(out_dir)/name)
+            elif name not in existed: (Path(out_dir)/name).unlink(missing_ok=True)
+        shutil.rmtree(backup)

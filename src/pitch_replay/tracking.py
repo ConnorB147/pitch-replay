@@ -47,6 +47,7 @@ class Segment:
     start_frame: int
     end_frame: int
     usable: bool
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,8 @@ def validate_frames(frames: pd.DataFrame, meta: MatchMeta) -> pd.DataFrame:
     if not all(np.isfinite(v) and v > 0 for v in (meta.pitch_length, meta.pitch_width)):
         raise TrackingFormatError("pitch dimensions must be positive")
     for segment in meta.segments:
+        if segment.reason not in (None, 'shot', 'mapping'):
+            raise TrackingFormatError('segment reason must be shot, mapping or null')
         if not (0 <= segment.start_frame <= segment.end_frame < meta.n_frames):
             raise TrackingFormatError("segment bounds must satisfy 0 <= start <= end < n_frames")
     for team in (meta.home, meta.away):

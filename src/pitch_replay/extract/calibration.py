@@ -15,6 +15,10 @@ from .pitch_model import landmarks
 class Keyframe:
     frame: int
     points: dict[str, tuple[float, float]]
+    confirmed: list[str] | None = None  # None: legacy file, all supplied points clicked
+
+    def confirmed_points(self):
+        return self.points if self.confirmed is None else {n: p for n, p in self.points.items() if n in self.confirmed}
 
 
 @dataclass
@@ -37,7 +41,7 @@ def load_calibration(path: Path) -> Calibration:
         data = json.loads(Path(path).read_text())
         if data.pop('format_version') != 1:
             raise ValueError('unsupported format_version')
-        data['keyframes'] = [Keyframe(k['frame'], {n: tuple(p) for n,p in k['points'].items()})
+        data['keyframes'] = [Keyframe(k['frame'], {n: tuple(p) for n,p in k['points'].items()}, k.get('confirmed'))
                              for k in data['keyframes']]
         c = Calibration(**data)
         # Incomplete click sessions are valid files; extraction validates their fits.
@@ -65,7 +69,10 @@ def validate_calibration(c):
             unknown = set(k.points) - table.keys()
             if unknown:
                 raise CalibrationError('unknown landmark: ' + ', '.join(sorted(unknown)))
-            fitted[k.frame] = fit_homography(list(k.points.values()),[table[n] for n in k.points])
+            points = k.confirmed_points()
+            if len(points) < 4:
+                raise CalibrationError('at least four confirmed landmarks required')
+            fitted[k.frame] = fit_homography(list(points.values()),[table[n] for n in points])
         except (ValueError, TypeError) as exc:
             raise CalibrationError(f'keyframe {k.frame}: {exc}') from exc
     return fitted
@@ -125,14 +132,16 @@ class KeyframeFlowMapper:
         self.calibration = calibration
         self.max_gap_s, self.max_extrapolate_s, self.max_error_m = max_gap_s,max_extrapolate_s,max_error_m
         self._fits = validate_calibration(calibration)
+        for frame, fit in self._fits.items():
+            if not np.isnan(fit.residual_m) and (not np.isfinite(fit.residual_m) or fit.residual_m > max_error_m):
+                raise CalibrationError(f'keyframe {frame}: leave-one-out error {fit.residual_m:.3f} m exceeds {max_error_m:g} m')
         self.boxes = None  # pipeline may supply people boxes for the feature mask
 
     def map_frames(self, reader: VideoReader, segments: list[Segment]) -> list[FrameMapping]:
         n,fps = reader.info.n_frames, reader.info.fps
         if not np.isclose(fps,self.calibration.fps,rtol=.001):
-            raise CalibrationError('calibration fps does not match video')
+            raise CalibrationError(f'calibration fps {self.calibration.fps:g} does not match video fps {fps:g}')
         result = [FrameMapping(None,float('inf'),False) for _ in range(n)]
-        grid = pitch_grid(self.calibration.pitch_length,self.calibration.pitch_width)
         for sid,s in enumerate(segments):
             anchors = sorted(f for f in self._fits if s.start_frame<=f<=s.end_frame)
             if not s.usable or not anchors: continue
@@ -151,30 +160,51 @@ class KeyframeFlowMapper:
                 left = max((k for k in anchors if k<f),default=None)
                 right = min((k for k in anchors if k>f),default=None)
                 if left is not None and right is not None and (right-left)/fps>self.max_gap_s: continue
-                if (left is None or right is None) and min(abs(f-k) for k in anchors)/fps>self.max_extrapolate_s: continue
-                candidates = []
+                nearest = min(anchors,key=lambda k:abs(f-k))
+                if (left is None or right is None) and abs(f-nearest)/fps>self.max_extrapolate_s: continue
+                candidates = {}
                 for anchor in (left,right):
                     if anchor is None: continue
                     H = self._fits[anchor].H.copy()
-                    valid = True
                     for edge in (range(anchor+1,f+1) if anchor<f else range(anchor,f,-1)):
                         A = motion[edge]
-                        if A is None:
-                            valid = False; break
+                        if A is None: break
                         H = H @ (np.linalg.inv(A) if anchor<f else A)
-                    if valid: candidates.append(H/H[2,2])
-                # Between anchors, both chains are required to estimate uncertainty.
-                if len(candidates) != (2 if left is not None and right is not None else 1): continue
-                if len(candidates)==1:
-                    result[f] = FrameMapping(candidates[0],0.,True,sid)
-                else:
-                    a,b = candidates
-                    error = float(np.median(np.linalg.norm(project(b,unproject(a,grid))-grid,axis=1)))
-                    if not np.isfinite(error) or error>self.max_error_m: continue
-                    t = (f-left)/(right-left)
-                    pixels = (1-t)*unproject(a,grid)+t*unproject(b,grid)
-                    try:
-                        fit = fit_homography(pixels,grid)
-                        result[f] = FrameMapping(fit.H,error,True,sid)
-                    except CalibrationError: pass
+                    else:
+                        candidates[anchor] = H/H[2,2]
+                both = left is not None and right is not None
+                t = (f-left)/(right-left) if both else None
+                # A failed/distant opposite chain must not erase a nearby trusted
+                # anchor's estimate. Its uncertainty is unknown, never zero.
+                near = both and min(t,1-t)<=.15 and abs(f-nearest)/fps<=self.max_extrapolate_s
+                if not both or len(candidates)<2:
+                    if nearest in candidates and (not both or near):
+                        result[f] = FrameMapping(candidates[nearest],float('nan'),True,sid)
+                    continue
+                a,b = candidates[left],candidates[right]
+                # Compare the SAME visible image pixels. Full-pitch samples can
+                # be far outside a broadcast image and magnify irrelevant drift.
+                xs,ys = np.meshgrid(np.linspace(0,reader.info.width-1,12),
+                                    np.linspace(0,reader.info.height-1,9))
+                pixels = np.column_stack((xs.ravel(),ys.ravel()))
+                pa,pb = project(a,pixels),project(b,pixels)
+                length,width = self.calibration.pitch_length,self.calibration.pitch_width
+                ok = (np.isfinite(pa).all(axis=1)&np.isfinite(pb).all(axis=1)
+                      &(np.abs(pa[:,0])<=length/2)&(np.abs(pa[:,1])<=width/2)
+                      &(np.abs(pb[:,0])<=length/2)&(np.abs(pb[:,1])<=width/2))
+                if ok.sum()<4: continue
+                closure = float(np.median(np.linalg.norm(pa[ok]-pb[ok],axis=1)))
+                residuals = [self._fits[k].residual_m for k in (left,right)]
+                flow_error = closure*4*t*(1-t)
+                error = flow_error+max(residuals) if np.isfinite(residuals).all() else float('nan')
+                # Unknown click uncertainty never disables a known flow gate.
+                if not np.isfinite(flow_error) or flow_error>self.max_error_m or (np.isfinite(error) and error>self.max_error_m):
+                    if near:
+                        result[f] = FrameMapping(candidates[nearest],float('nan'),True,sid)
+                    continue
+                # Blend in pitch coordinates over the visible area, avoiding
+                # extrapolation of either fit to unseen parts of the field.
+                blended,_ = cv2.findHomography(pixels[ok],(1-t)*pa[ok]+t*pb[ok],0)
+                if blended is not None and np.isfinite(blended).all():
+                    result[f] = FrameMapping(blended/blended[2,2],error,True,sid)
         return result

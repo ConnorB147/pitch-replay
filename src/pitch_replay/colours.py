@@ -1,0 +1,55 @@
+"""Display-only kit adjustments; the measured kit colours remain in metadata."""
+import colorsys
+import numpy as np
+
+PITCH_COLOURS=('#183D35','#1C443B')
+UNKNOWN_COLOUR='#82908B'
+
+
+def _rgb(colour):
+    return np.array([int(colour[i:i+2],16)/255 for i in (1,3,5)])
+
+
+def _linear(rgb):
+    return np.where(rgb<=.04045,rgb/12.92,((rgb+.055)/1.055)**2.4)
+
+
+def contrast(a,b):
+    la,lb=[float(_linear(_rgb(c)) @ [.2126,.7152,.0722]) for c in (a,b)]
+    return (max(la,lb)+.05)/(min(la,lb)+.05)
+
+
+def _lab(colour):
+    xyz=_linear(_rgb(colour)) @ np.array([[.4124564,.2126729,.0193339],[.3575761,.7151522,.1191920],[.1804375,.0721750,.9503041]])
+    xyz/=np.array([.95047,1.,1.08883])
+    f=np.where(xyz>(6/29)**3,np.cbrt(xyz),xyz/(3*(6/29)**2)+4/29)
+    return np.array([116*f[1]-16,500*(f[0]-f[1]),200*(f[1]-f[2])])
+
+
+def delta_e(a,b):
+    return float(np.linalg.norm(_lab(a)-_lab(b)))
+
+
+def _hex(rgb):
+    return '#'+''.join(f'{v:02X}' for v in np.clip(np.rint(np.array(rgb)*255),0,255).astype(int))
+
+
+def _lift(colour):
+    h,l,s=colorsys.rgb_to_hls(*_rgb(colour))
+    while min(contrast(colour,p) for p in PITCH_COLOURS)<4.5 and l<1:
+        l=min(1,l+.005)
+        colour=_hex(colorsys.hls_to_rgb(h,l,s))
+    return colour
+
+
+def display_colours(kits):
+    result={'home':'#E63946','away':'#2A6FDB','referee':'#F7C948','ball':'#FFFFFF',**kits}
+    result['home']=_lift(result['home']); result['away']=_lift(result['away'])
+    if delta_e(result['home'],result['away'])<25:
+        h,_,s=colorsys.rgb_to_hls(*_rgb(result['away']))
+        for offset in (.15,.3,.5,.65,.8,0.):
+            candidate=_lift(_hex(colorsys.hls_to_rgb((h+offset)%1,.45,max(.65,s))))
+            if delta_e(result['home'],candidate)>=25:
+                result['away']=candidate; break
+    result['unknown']=UNKNOWN_COLOUR
+    return result

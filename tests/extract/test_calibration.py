@@ -62,3 +62,23 @@ def test_segment_without_keyframe_is_unusable(pan):
     path,hs,_=pan
     with VideoReader(path) as r: m=KeyframeFlowMapper(calibration(hs,10,[0])).map_frames(r,[Segment(0,9,True),Segment(10,20,False),Segment(21,60,True)])
     assert not any(a.usable for a in m[21:])
+
+
+def test_flow_mapper_on_partial_pitch_broadcast(tmp_path):
+    path=tmp_path/'partial.mp4'; hs,boxes=make_broadcast(synthetic_clip(3.1,10),path,partial_pitch=True)
+    keys=[]
+    for frame in [0,15,30]:
+        points={n:tuple(unproject(hs[frame],[world])[0]) for n,world in LANDMARKS.items()}
+        visible={n:p for n,p in points.items() if 0<p[0]<960 and 0<p[1]<540}
+        keys.append(Keyframe(frame,visible))
+    assert len(keys[0].points)<len(LANDMARKS) and not boxes.empty
+    c=Calibration('partial',10,105,68,keys)
+    with VideoReader(path) as reader:
+        mappings=KeyframeFlowMapper(c).map_frames(reader,[Segment(0,30,True)])
+    assert sum(m.usable for m in mappings)>=.95*31
+    xs,ys=np.meshgrid(np.linspace(0,959,12),np.linspace(0,539,9))
+    pixels=np.column_stack((xs.ravel(),ys.ravel()))
+    for h,m in zip(hs,mappings):
+        true=project(h,pixels)
+        inside=(np.abs(true[:,0])<52.5)&(np.abs(true[:,1])<34)
+        if m.usable: assert np.median(np.linalg.norm(project(m.H,pixels[inside])-true[inside],axis=1))<1

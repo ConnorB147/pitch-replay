@@ -90,11 +90,14 @@ def _extract_command(args):
             from .extract.calibrate_ui import _run_calibrate
             _run_calibrate(reader,args.o,args.every)
             return
+    fps=reader.info.fps
     from .extract.calibration import load_calibration, KeyframeFlowMapper
     from .extract.auto_pitch import KeypointModelMapper
     from .extract.detect import RFDetrDetector, UltralyticsDetector
     from .extract.pipeline import run_extract, ExtractConfig
     mapper = KeyframeFlowMapper(load_calibration(args.calibration)) if args.calibration else KeypointModelMapper(args.pitch_weights,args.device)
+    if isinstance(mapper,KeyframeFlowMapper) and not __import__('math').isclose(mapper.calibration.fps,fps,rel_tol=.001):
+        raise ValueError(f'calibration fps {mapper.calibration.fps:g} does not match video fps {fps:g}')
     if args.detector=='ultralytics':
         if args.detector_weights is None: raise ValueError('--detector-weights required for ultralytics')
         detector=UltralyticsDetector(args.detector_weights,args.device)
@@ -132,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command in ('calibrate','extract'):
             _extract_command(args)
         else:
-            dimensions = _size(args.size or ("2560x720" if args.side_by_side else "1920x1080")) if args.command == "render" else None
+            dimensions = _size(args.size or ("3840x1080" if args.side_by_side else "1920x1080")) if args.command == "render" else None
             clip = load_clip(args.folder)
             if args.command == "view":
                 run_viewer(clip)

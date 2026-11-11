@@ -4,7 +4,9 @@ A clip is a folder containing `match.json` and `frames.parquet`. The JSON
 contains `format_version` (currently 1), `fps`, `n_frames`, `source`, `home`
 and `away` (each with `name` and `colour` matching `^#[0-9A-Fa-f]{6}$`), `pitch_length` and
 `pitch_width` in metres, and `segments`. A segment has `start_frame`,
-`end_frame` (both inclusive), and `usable`. Empty segments mean all frames
+`end_frame` (both inclusive), and `usable`. Optional `reason` is null (default),
+`"shot"`, or `"mapping"`. Unusable mapping spans display "no pitch mapping";
+shot spans and old files without a reason display "camera away". Empty segments mean all frames
 are usable; frames inside an unusable segment are excluded from statistics.
 Frames outside listed segments remain usable. Default dimensions are 105 × 68.
 Every segment must satisfy `0 <= start_frame <= end_frame < n_frames`.
@@ -87,3 +89,22 @@ has image-space `frame, track_id, x1, y1, x2, y2`; frames are window-relative,
 IDs are final stitched identities, and ball uses ID 0. It is used only for
 source annotation, contains measured boxes only, and is not needed by the
 viewer or statistics.
+
+
+Team `colour` records the measured kit colour, not a guaranteed legible display
+colour. The renderer/annotator derive matching display colours with contrast
+at least 4.5:1 against both pitch stripes and team separation ΔE ≥25. Unknown
+roles use muted hollow squares. No extract-only library is needed to do this.
+Player cleanup drops tracks with fewer than three observed rows and carries
+only tracks with at least 0.4 s of observed samples. Track-level pitch bounds
+reject a median >0.5 m outside or a majority of samples outside the lines.
+Ball spot suppression and stationary penalties are heuristics; interpolated
+ball rows retain the explicit exception above.
+
+Calibration files are a separate version-1 JSON contract (`video`, `fps`,
+`pitch_length`, `pitch_width`, `keyframes`). Each keyframe has `frame`, `points`
+and optional `confirmed`: null/missing treats all points as legacy clicks;
+`[]` confirms none. Unconfirmed points are ignored for extraction. See
+[calibration and error semantics](extract.md#calibration). Mapping-cache `error`
+is NaN for unknown uncertainty (four-point anchors or one-sided propagation);
+reports average finite estimates only and count unknown usable frames.

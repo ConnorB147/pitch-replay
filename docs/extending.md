@@ -70,3 +70,25 @@ class CentreMarker(Renderer):
         image[max(0, y-2):y+3, max(0, x-2):x+3] = (255, 220, 60)
         return image
 ```
+
+
+`Keyframe(frame, points, confirmed=None)` preserves legacy callers; use
+`confirmed=[]` for flow-generated suggestions, then list explicitly accepted
+names. KeyframeFlowMapper rejects insufficient confirmed, degenerate,
+reflected, low-inlier and excessive-error calibrations. `FrameMapping.error_m`
+may be NaN when uncertainty cannot be estimated; never substitute zero for an
+unknown estimate. Pipeline reports ignore NaN means and count unknowns.
+Windowed assisted extraction retains bracketing anchors without crossing cuts.
+`Segment(..., reason=None)` remains compatible with older producers; use
+`reason="mapping"` for missing trusted mapping and `"shot"` for camera-away.
+
+Torso samples use sequential decoding and a separate content-keyed cache.
+`assign_roles` drops tracks with a median >0.5 m outside the pitch or most
+samples outside, and uses spread/absolute-distance outlier thresholds. The
+renderer keeps measured kit colours in metadata and derives display colours
+with `pitch_replay.colours.display_colours`; reuse these for annotations.
+Unknowns have a separate hollow-square style. `RenderOptions.compact_hud`
+defaults false; side-by-side export enables it and defaults to 3840×1080.
+Transform boxes into the resized pane before calling `annotate_frame`.
+Output publishers must serialize before replacing existing artifacts and
+preserve recovery backups outside disposable staging on interrupted rollback.

@@ -1,153 +1,179 @@
 # Extract a broadcast clip
 
 Bring your own clip and check its terms. No footage, fetched-video script,
-model weights or third-party frames ship in this repository. Keep private
-outputs under the ignored `build/` directory. Start with one continuous
-main-camera wide shot; close-ups, graphics and replays often cannot be mapped.
-
-Install on Python 3.12:
+model weights or third-party frames ship here. Keep private outputs in ignored
+`build/`. Start with a continuous main-camera wide shot.
 
 ```sh
-uv pip install -e ".[dev,extract]"
-uv run --extra extract pitch-replay calibrate YOUR_CLIP.mp4 -o build/calibration.json --every 4
-uv run --extra extract pitch-replay extract YOUR_CLIP.mp4 -o build/tracking --calibration build/calibration.json
-uv run pitch-replay view build/tracking
-uv run pitch-replay stats build/tracking
-uv run --extra extract pitch-replay render build/tracking -o build/side.mp4 --side-by-side
+uv pip install ".[dev,extract]"
+uv run --no-editable --extra extract pitch-replay calibrate YOUR_CLIP.mp4 -o build/calibration.json --every 4
+uv run --no-editable --extra extract pitch-replay extract YOUR_CLIP.mp4 -o build/tracking --calibration build/calibration.json
+uv run --no-editable pitch-replay view build/tracking
+uv run --no-editable pitch-replay stats build/tracking
+uv run --no-editable --extra extract pitch-replay render build/tracking -o build/side.mp4 --side-by-side
 ```
 
-`uv run --extra extract` keeps the optional environment when uv synchronizes.
-The install command above also supports `uv run --no-sync ...` afterwards.
-If this Mac hides editable-install `.pth` files, use `uv run --no-editable
---extra extract ...`; pytest has `pythonpath = ["src"]` for the same reason.
+Python 3.12 is tested. `uv run --extra extract` retains the optional runtime;
+`--no-editable` also works on Macs that hide editable `.pth` files.
 
 ## Calibration
 
-Select a landmark on the right-hand diagram, then its corresponding pixel on
-the video. Place at least four noncollinear points on each keyframe; use more
-points spread over the visible pitch. The yellow projected template and metre
-residual show the fit. Four points can fit exactly even when clicked wrongly:
-check the template against several lines. Aliases share a diagram dot.
+Click a landmark in the diagram, then its pixel in the image. The active
+landmark is highlighted. Tab and automatic advance skip aliases. Use points
+spread across the visible pitch: at least four must form a basis with no three
+collinear in either image or pitch space. Ill-conditioned and reflected fits
+are rejected. **Top/far is negative y; bottom/near is positive y.** Left/right
+refer to the diagram, not a fixture's home team. Regulation markings retain
+their dimensions on a resized pitch.
 
-**Top = far touchline = negative y; bottom = near touchline = positive y.**
-Left/right describe the diagram, not a fixture's home team or attacking direction.
-The centre spot is (0, 0). `top` box corners have negative y, `bottom` positive y.
-Regulation markings keep their dimensions on a resized pitch; only pitch bounds
-and each goal line move. The default 32-keypoint adapter order is explicitly
-listed in `extract/auto_pitch.py` as names from this same landmark table.
+Use five or more independent landmarks for an error estimate. Four-point fits
+have unknown error, displayed as such. Redundant fits need at least five
+RANSAC inliers and 70% inliers. Error is the root mean square leave-one-out
+prediction distance over **all** confirmed landmarks, including outliers.
+Keyframes exceeding `max_error_m` (default 3 m) are refused by frame number.
+A consistent mislabelling can still fit geometrically: visually check the
+projected template against multiple pitch lines. Residuals and flow disagreement
+are diagnostics, not independently established ground-truth accuracy.
 
-Keys: Tab cycles landmarks; Left/Right switches keyframes; Backspace removes
-the selected point; `[`/`]` previews an arbitrary frame, `A` adds it as a
-keyframe; Delete removes an uncalibratable keyframe (for example in a close-up); at least
-one keyframe is retained. A click while previewing automatically adds/selects
-the displayed frame before placing the point. Backspace cannot change a
-different frame during preview. `S` saves; Esc saves and quits. Returning to a saved file resumes
-work. Empty next keyframes receive flow-propagated clicks from the previous
-fit for you to check and nudge. Incomplete sessions can be saved, but extraction
-rejects incomplete, collinear or unknown-landmark keyframes with their frame
-number. The tool has been smoke-tested headlessly; validate interactive
-window behaviour on your display.
+The resizable 1360×820 window letterboxes the image. Scroll zooms at the cursor,
+middle-drag pans, and a cursor loupe helps precise placement. Placed points have
+short labels; the keyframe strip shows empty, pre-placed, fitted, or rejected
+states, with the current keyframe number and residual/reason above it. Frames
+are decoded once per selection; fits are cached until edits and the loop is
+capped at 30 fps.
 
-`calibrate --start S --end S` limits the editing window, retaining source-frame
-numbers in its JSON. Existing points outside that window are preserved.
-`extract --start S --end S` converts those source coordinates to its local
-window. Keep at least one anchor inside each usable segment/window. Anchor
-every four seconds by default, and immediately after a camera cut. No mapping
-crosses a shot boundary. Optical flow uses grass features, excludes people
-boxes, and blends forward/backward estimates. The default limits are 8 seconds
-between anchors, 3 seconds of one-sided extrapolation, and 3 metres of mapping
-disagreement. Frames failing these limits are marked camera away, not guessed.
-Calibration error reports are grid disagreement between the two propagated
-estimates (and keyframe fit residuals), not independent ground-truth accuracy.
+| Key | Action |
+| --- | --- |
+| Tab | Next canonical landmark |
+| Left / Right | Previous / next keyframe |
+| Shift + arrows | Nudge selected point one source pixel and confirm it |
+| Enter | Explicitly confirm all points on the displayed keyframe |
+| Backspace | Undo the last placement/edit on this keyframe |
+| `[` / `]` | Preview previous / next source frame |
+| A | Add a keyframe at the previewed frame (clicking also adds it) |
+| Delete | Remove an uncalibratable keyframe; one is always retained |
+| S / Esc | Save / save and quit |
 
-## Detector, tracker and cache
+Flow pre-placement is a suggestion: **blue hollow** points are unconfirmed;
+**yellow filled** points are confirmed. Clicking or nudging confirms one;
+Enter confirms the keyframe. Merely pressing Right never confirms anything.
+Extraction ignores unconfirmed points and rejects incomplete keyframes by
+number. Sessions, including incomplete ones, can be saved and resumed. Version
+1 calibration JSON adds optional `confirmed: [landmark_name, ...]` per keyframe;
+`[]` confirms none. Missing/null means all supplied points were clicked, for
+compatibility with old files. Old files cannot recover missing click provenance;
+recheck old propagated calibrations in the tool.
 
-The default is RF-DETR Nano COCO at 768, person confidence 0.3 and ball 0.15,
-batches of four. Only Nano, Small, Medium and Large are accepted; their code
-and published weights are Apache-2.0. Weights download at runtime into RF-DETR's
-cache (`RF_HOME` overrides it). Current tested RF-DETR is 1.7.1; its RGB batch
-API uses sparse COCO IDs 1 for person and 37 for sports ball. Fine-tuned
-`RFDetrDetector(weights=..., class_map={...})` can expose referee/goalkeeper
-classes directly. Class-map keys follow that model's own category convention.
-The CLI supports `--detector-weights`, `--model-size` and `--resolution`.
+`calibrate --start S --end S` keeps source-frame numbering and preserves points
+outside the edit window. `extract --start S --end S` retains the nearest anchor
+on each side of that window, discovers intervening cuts, and writes local frame
+numbers. It checks calibration/video FPS before segmentation or detection and
+reports both values on mismatch. No propagation or track identity crosses cuts.
 
-Device selection is MPS, then CUDA, then CPU; `--device cpu` overrides it.
-CPU extraction is slower than real time; exact speed varies with camera,
-resolution, CPU and model. The model smoke tests explicitly use CPU.
+Optical flow uses grass features and excludes people boxes. Between anchors,
+both estimates are compared at a grid of **visible image pixels on the pitch**;
+uncertainty is disagreement × `4t(1−t)` plus the larger anchor residual. The
+mapping blends over that area. Near an anchor (within 15% of the interval and
+the extrapolation limit), a failed or high-error opposite chain falls back to
+the nearby one-sided mapping with **unknown (NaN) error**. Other one-sided
+frames also have unknown error. Unknown anchor residuals remain unknown in
+interpolation. Limits default to 8 s between anchors, 3 s extrapolation and 3 m
+estimated error. No rows are produced without a trusted mapping. Unusable
+segments distinguish `reason: "shot"` (camera away) from `"mapping"` (no pitch
+mapping). Old segments without a reason keep the camera-away display.
 
-ByteTrack is provided by **MIT supervision 0.27.0**, pinned because it exposes
-`ByteTrack.update_with_detections`. Current supervision removed that API in
-0.31; the Apache-2.0 `trackers` successor was checked but is not needed here.
-The wrapper advances even on empty frames and allocates disjoint IDs after
-every shot cut. Pitch-space stitching joins nearby same-role non-overlapping
-fragments at gaps <=1.5 s and implied speed <=9 m/s. It never crosses a segment.
-OpenCV Python packages are constrained below 5: supervision requires the GUI
-package while our reader requests headless; the tested 5.x GUI wheel introduced
-SDL libraries that collided with pygame on macOS. Both 4.x wrappers are MIT,
-with Apache-2.0 OpenCV. Avoid separately upgrading one of the overlapping
-`cv2` distributions. Licence details are in [dependencies.md](dependencies.md).
+## Detection, roles and ball
 
-Detections and mappings are cached separately under `<out>/.cache`, keyed by
-source identity/size/mtime, time window, stage settings, relevant code, and
-mapping inputs. Detection keys include shot spans, because they determine
-which frames reach the detector. Recalibration reuses detections. Changing detector settings
-invalidates detection and dependent mapping caches. Cache files are published
-atomically. `--no-cache` uses a disposable cache. The final line reports usable
-frames, people tracks, ball frames and mean calibration error. The cache's
-`report.json` also records seconds per stage. It is diagnostic, not part of the
-tracking contract.
+Default: RF-DETR Nano COCO at 768, person confidence 0.3, ball 0.15, batches of
+four. Nano, Small, Medium and Large have Apache-2.0 code/weights; other sizes
+are rejected. Weights download at runtime (`RF_HOME` overrides the runtime
+cache). RF-DETR 1.7.1 uses RGB batches and sparse COCO IDs 1/person, 37/ball.
+Fine-tuned detectors can supply `class_map` with referee/goalkeeper classes.
+CLI options include `--detector-weights`, `--model-size`, `--resolution` and
+`--device auto|mps|cuda|cpu`. Auto prefers MPS, CUDA, then CPU. CPU extraction
+is slower than real time; timing depends on the machine and resolution.
 
-The result is `match.json`, `frames.parquet`, `boxes.parquet`. All three are
-serialized in a temporary staging folder before publication; caught write or
-replacement failures preserve the previous completed bundle. Do not read the
-folder concurrently with extraction: replacing three files is not atomic to
-concurrent readers or a process killed during publication. Source-video
-metadata is a local runtime path plus the decoded source-window offset;
-old viewer-only clips remain valid. Boxes contain only detections, with final
-stitched IDs (ball uses 0). Side-by-side export looks them up in the tracking
-folder and reads the source from metadata; `--video PATH` overrides a moved
-source. It uses the stock imageio-ffmpeg executable with libx264 and a numpy
-canvas, defaults to 2560×720, and accepts `--size WIDTHxHEIGHT`. Source footage
-keeps playing through unusable frames; the replay shows camera away. Source
-and clip frame rate/duration must match. The existing HUD keeps running totals.
+ByteTrack comes from MIT `supervision>=0.19,<0.31`: 0.19 introduced the parameter
+names used here; 0.31 removed ByteTrack. The lock resolves 0.28.0 because RF-DETR's
+`pyDeprecate<0.8` requirement excludes supervision 0.29/0.30. Tracking and detector
+tests cover the resolved API. `opencv-python>=4.10,<5` is the sole declared
+OpenCV distribution; headless is not also requested. On macOS, OpenCV and
+pygame can still load duplicate SDL2 libraries and emit duplicate-class
+warnings even on OpenCV 4.x. A warning was observed; no crash was seen. The
+version bound does not eliminate this. Moving calibration video decoding off
+OpenCV is on the roadmap. See [dependency notes](dependencies.md).
 
-## Optional automatic adapters
+Cuts use HSV histogram and structural edge/layout changes, checking motion
+failure or implausible zoom when necessary, including between two grass shots.
+Colour samples are gathered in one sequential decode pass and cached. Roles
+use two CIELAB kit clusters, requiring at least six tracks, three tracks/20%
+support per cluster and ΔE ≥10. Otherwise roles are unknown. Outliers must
+exceed both kit spreads (four times median cluster distance) and ΔE 15; no
+fixed percentage becomes referees. Midfield outliers become referees; those
+near a goal join the team on that side. Detector classes override colour.
+Home labels the lower mean x in the first usable second, not a known club.
 
-The fully permissive default is assisted calibration. No automatic pitch
-model is bundled or claimed to have cleared weights/training data. To supply
-your own keypoint model use `--pitch-weights YOUR_WEIGHTS.pt`. For a separately
-installed YOLO detector use `--detector ultralytics --detector-weights YOUR_WEIGHTS.pt`.
-Both adapters import `ultralytics` lazily; it is never in `pyproject.toml` or
-`uv.lock`. Missing imports explain `pip install ultralytics` and the AGPL-3.0
-licence. Installing it deliberately falls outside the project's no-GPL/AGPL
-Python environment. Check code, weights and data rights for your chosen model.
-Use `keypoint_names` or `class_map` in Python for nonstandard model orders.
-These optional adapters have fake-predictor tests; no third-party AGPL model
-was installed or run as part of verification.
+Tracks are dropped if their median lies more than 0.5 m outside either pair of
+pitch lines, or if most observations are outside the pitch. Whole-track rejection uses all finite projections; a 2 m per-row margin is
+applied only afterward, so off-pitch evidence is not censored. Stitching joins
+same-role, non-overlapping fragments within 1.5 s and 9 m/s in one trusted span.
+Jump rejection checks both adjacent observations, including a bad first point;
+contiguous measurements are smoothed over 0.4 s. Fewer than three observed rows
+are dropped; carrying requires at least 0.4 s of observed samples, lasts at most
+2 s, and is always unobserved.
 
-## Honest limits
+Ball paths maximise confidence with a 40 m/s limit. Candidates within 1 m of the
+centre or penalty spots require nearby motion support; stationary continuations
+elsewhere earn only 5% of their confidence. Runs confined within 0.6 m for
+at least 0.8 s are also discounted, so small projection jitter cannot masquerade
+as sustained movement. This suppresses markings but can
+miss a genuine stationary ball on a spot. Short gaps ≤0.4 s interpolate with
+`observed=True`, confidence 0.5; longer gaps remain absent. These interpolations
+participate in possession but do not have image boxes. Detection rates do not
+establish accuracy. For custom pitches, direct `select_ball` callers can set
+`dets.attrs['pitch_length']` and `['pitch_width']`; the pipeline supplies them.
 
-Only visible tracks are measured, never named players or off-screen totals.
-Colour clustering can fail on similar kits or small samples; fewer than six
-tracks or team ΔE <10 produces unknown roles. Both kit clusters must also
-have at least three tracks and 20% of the colour samples; otherwise a special
-referee/keeper kit could be mistaken for a second team. Home means the team whose mean x
-is lower in the first usable second, not the actual home club. Referees and
-keepers inferred from colour/position are heuristics. Points outside the pitch
-plus two metres are discarded, including crowd and sideline staff; staff who
-project inside it can still be false positives.
+## Caches, output and rendering
 
-Ball tracking may cover only about a quarter to a half of frames on difficult
-broadcasts; candidate detection rates do not establish ball accuracy. A path
-maximises confidence under a speed bound, so a sustained stationary false
-candidate can still win. Short ball gaps <=0.4 s are interpolated with half
-confidence and explicitly count toward possession; longer gaps remain absent.
-Possession/pass counts are rough heuristics. Player identities fragment, and
-stitching can join the wrong same-kit person; per-track distance is not a named
-player's match total. Flow drifts; verify the calibration overlay and place
-more anchors rather than trusting dots on an apparently plausible pitch.
+Detections, mappings and torso samples have separate caches under `<out>/.cache`,
+keyed by source identity/size/mtime, time window, settings, relevant code and
+stage inputs. Recalibration reuses detections and image colour samples. Changed
+detector settings invalidate downstream inputs. `--no-cache` uses a disposable
+cache. The final report gives usable frames, people tracks, ball frames, the
+mean **finite** error and usable frames whose error is unknown. `report.json`
+also contains seconds per stage; it is diagnostic, not the tracking contract.
 
-For direct `select_ball(dets, mappings, fps)` calls on non-default pitches,
-set `dets.attrs["pitch_length"]` and `dets.attrs["pitch_width"]` in metres.
-The pipeline supplies these bounds from calibration automatically; this keeps
-the published function signature unchanged.
+The output is `match.json`, `frames.parquet`, `boxes.parquet`. Serialization
+finishes in staging before any output replacement. Publication keeps backups
+outside disposable staging, restores them by rename on failure and retains
+backups if restoration fails. A later extract recovers interrupted backups.
+Caught errors and normal process exit preserve the last completed bundle.
+Three-file replacement is not atomic for concurrent readers or a hard process
+kill; wait for extraction to finish. Source metadata records the local path
+and source time offset; `--video PATH` overrides a moved source for rendering.
+
+Side-by-side defaults to **3840×1080**, footage left at 1920×1080, pitch right.
+`--size WIDTHxHEIGHT` overrides it. Footage is letterboxed, with boxes transformed
+and annotations drawn **after** resizing. The pitch uses a compact clock,
+possession and pass strip, scaled dots/rings/labels and the full pane width.
+Measured kit colours stay in metadata; display colours are lightened to ≥4.5:1
+contrast against both pitch stripes, and the teams are kept at least ΔE 25
+apart (hue shift if needed). The same colours mark footage, with dark outlines.
+Unknowns are muted hollow squares, visually distinct from team dots. Source
+footage keeps playing during unusable frames. Frame rate/duration must match.
+Export uses stock imageio-ffmpeg/libx264, CRF 16, preset medium, no audio.
+
+## Optional adapters and limits
+
+No cleared automatic pitch model is bundled. Supply your own keypoint weights
+with `--pitch-weights YOUR_WEIGHTS.pt`, or use `--detector ultralytics` and
+`--detector-weights YOUR_WEIGHTS.pt` after deliberately installing that library.
+Both adapters lazily import `ultralytics` and explain `pip install ultralytics`
+and its AGPL-3.0 licence if missing. It is never in `pyproject.toml` or `uv.lock`.
+Check code, weights and data rights separately. Python callers can customise
+`keypoint_names` and `class_map` for model conventions.
+
+Measurements cover visible tracks, not named players or full-match totals.
+Similar kits, people projecting inside the pitch, ball false positives, flow
+drift and mistaken fragment stitching remain limitations. Possession/pass
+counts are rough heuristics. Check the overlay and add anchors when needed.

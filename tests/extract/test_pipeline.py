@@ -55,6 +55,7 @@ def test_cache_reused(setup):
     _,p,_,cfg,out=setup; run_extract(p,out,cfg)
     def fail(*a): raise AssertionError('cached detector called')
     cfg.detector.detect=fail
+    cfg.mapper.map_frames=fail
     assert len(run_extract(p,out,cfg).frames)>0
 
 def test_cache_invalidated_for_changed_detector_settings(setup):
@@ -133,3 +134,72 @@ def test_detection_cache_includes_shot_input(setup,monkeypatch):
     monkeypatch.setattr('pitch_replay.extract.pipeline.find_segments',lambda r:[Segment(0,60,True)])
     assert len(run_extract(p,out,cfg).frames)>0
     assert calls==[[],list(range(61))]
+
+def test_fps_mismatch_rejected_before_detection(setup):
+    _,p,_,cfg,out=setup
+    cfg.mapper.calibration.fps=25
+    def fail(*a): raise AssertionError('heavy work started before fps validation')
+    cfg.detector.detect=fail
+    with pytest.raises(ValueError,match='25.*10'):
+        run_extract(p,out,cfg)
+
+
+def test_window_keeps_nearest_anchors_outside_window(setup):
+    _,p,_,cfg,out=setup
+    cfg.start_s=1.; cfg.end_s=2.
+    cfg.detector.boxes=cfg.detector.boxes[cfg.detector.boxes.frame.between(10,19)].copy()
+    cfg.detector.boxes['frame']-=10
+    clip=run_extract(p,out,cfg)
+    assert clip.meta.n_frames==10 and all(clip.usable(f) for f in range(10))
+
+
+def test_sampling_cache_reused(setup,monkeypatch):
+    _,p,_,cfg,out=setup; run_extract(p,out,cfg)
+    def fail(*a,**kw): raise AssertionError('cached torso colours sampled again')
+    monkeypatch.setattr('pitch_replay.extract.pipeline.track_colours',fail)
+    run_extract(p,out,cfg)
+
+
+def test_report_counts_unknown_error_and_ignores_nan(setup):
+    from pitch_replay.extract.calibration import FrameMapping
+    _,p,_,cfg,out=setup
+    H=cfg.mapper._fits[0].H
+    class Mapper:
+        def map_frames(self,r,s):
+            return [FrameMapping(H,float('nan') if f else 1.,True) for f in range(r.info.n_frames)]
+    cfg.mapper=Mapper()
+    run_extract(p,out,cfg)
+    report=json.loads((out/'.cache/report.json').read_text())
+    assert report['mean_calibration_error_m']==1.
+    assert report['unknown_error_frames']==60
+
+
+def test_mapping_failure_and_shot_have_distinct_reasons():
+    from pitch_replay.extract.pipeline import mapping_segments
+    from pitch_replay.extract.calibration import FrameMapping
+    from pitch_replay.tracking import Segment
+    segments=mapping_segments([FrameMapping(None,9,False)]*4,[Segment(0,1,False),Segment(2,3,True)])
+    assert [s.reason for s in segments]==['shot','mapping']
+
+
+def test_cached_rerun_files_survive_cleanup_and_process_exit(setup):
+    import gc, subprocess, sys
+    _,p,_,cfg,out=setup
+    run_extract(p,out,cfg); run_extract(p,out,cfg); gc.collect()
+    subprocess.run([sys.executable,'-c',
+        'from pathlib import Path; from pitch_replay.tracking import load_clip; import sys; '
+        'p=Path(sys.argv[1]); c=load_clip(p); assert len(c.frames)>0; '
+        'assert (p/"boxes.parquet").exists()',str(out)],check=True)
+    assert load_clip(out).meta.n_frames==61
+
+def test_whole_track_bounds_use_uncensored_projection(setup,monkeypatch):
+    from pitch_replay.extract.calibration import FrameMapping
+    _,p,_,cfg,out=setup
+    tracks=pd.DataFrame([(f,19,0,21,37 if f<8 else 33,1.,'person',99) for f in range(12)],columns=DET_COLUMNS+['track_id'])
+    monkeypatch.setattr('pitch_replay.extract.pipeline.track_people',lambda *a:tracks)
+    monkeypatch.setattr('pitch_replay.extract.pipeline.track_colours',lambda *a:pd.DataFrame([(99,20,2,2)],columns=['track_id','L','a','b']))
+    class Mapper:
+        def map_frames(self,r,s): return [FrameMapping(np.eye(3),0,True) for _ in range(r.info.n_frames)]
+    cfg.mapper=Mapper()
+    clip=run_extract(p,out,cfg)
+    assert clip.frames.loc[clip.frames.role.ne('ball')].empty

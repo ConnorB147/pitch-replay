@@ -35,7 +35,7 @@ def test_pitch_to_px_centre_and_corners():
 def test_player_pixel_has_team_colour():
     r, opts = Renderer(single()), RenderOptions(hud=False, labels=False)
     x, y = map(round, r.pitch_to_px(0, 0, opts))
-    np.testing.assert_allclose(r.frame_image(0, opts)[y, x].astype(int), [230, 57, 70], atol=12)
+    np.testing.assert_allclose(r.frame_image(0, opts)[y, x].astype(int), [int(r.colours["home"][i:i+2],16) for i in (1,3,5)], atol=12)
 
 
 def test_unobserved_player_is_fainter():
@@ -46,7 +46,7 @@ def test_unobserved_player_is_fainter():
     # At the right edge of the hollow ring, require a 35% team-colour blend.
     background = base[y, x + 8].astype(float)
     ring = faded[y, x + 8].astype(float)
-    team = np.array([230, 57, 70])
+    team = np.array([int(r.colours["home"][i:i+2],16) for i in (1,3,5)])
     alpha = (ring[0] - background[0]) / (team[0] - background[0])
     assert .20 < alpha < .45
     np.testing.assert_allclose(ring, background * (1 - alpha) + team * alpha, atol=3)
@@ -216,3 +216,26 @@ def test_hud_running_totals_inclusive_and_seekable(monkeypatch):
         texts.clear()
         r.frame_image(frame, RenderOptions())
         assert share in texts and passes in texts, (frame, texts)
+
+def test_dark_kits_are_readable_and_similar_teams_distinct():
+    from pitch_replay.colours import display_colours, contrast, delta_e
+    for home,away in [('#1E2850','#22264C'),('#FEFEFE','#FFFFFF'),('#E63946','#2A6FDB')]:
+        colours=display_colours({'home':home,'away':away})
+        for role in ('home','away'):
+            assert contrast(colours[role],'#183D35')>=4.5
+            assert contrast(colours[role],'#1C443B')>=4.5
+        assert delta_e(colours['home'],colours['away'])>=25
+        assert colours['unknown'] not in (colours['home'],colours['away'])
+
+
+def test_mapping_failure_message_and_old_segment_compatibility(monkeypatch):
+    c=Clip(meta(1,[Segment(0,0,False,'mapping')]),rows([])); r=Renderer(c)
+    texts=capture_text(r,monkeypatch); r.frame_image(0,RenderOptions())
+    assert any('no pitch mapping' in text for text in texts)
+    assert not any('camera away' in text for text in texts)
+
+
+def test_compact_hud_leaves_full_pitch_width():
+    r=Renderer(single()); opts=RenderOptions(width=1920,height=1080,compact_hud=True)
+    assert r.pitch_to_px(0,0,opts)[0]==960
+    assert r.pitch_to_px(52.5,34,opts)[0]>1600

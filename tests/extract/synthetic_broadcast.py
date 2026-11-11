@@ -6,7 +6,7 @@ from pitch_replay.extract.homography import unproject
 from pitch_replay.extract.pitch_model import LANDMARKS
 
 
-def make_broadcast(clip, path, size=(960,540), pan=True):
+def make_broadcast(clip, path, size=(960,540), pan=True, partial_pitch=False):
     w,h=size
     writer=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*'mp4v'),clip.meta.fps,size)
     assert writer.isOpened()
@@ -15,8 +15,9 @@ def make_broadcast(clip, path, size=(960,540), pan=True):
     try:
         for f in range(clip.meta.n_frames):
             # Mild perspective, everything on the pitch remains in frame.
-            sx,sy=w/120,h/86
+            sx,sy=(w/65,h/55) if partial_pitch else (w/120,h/86)
             tx=w/2+(12*np.sin(f/clip.meta.fps*.3) if pan else 0)
+            if partial_pitch: tx+=w*.35
             camera=np.array([[sx, .12, tx],[0.,sy,h/2],[0.,.0009,1.]])
             H=np.linalg.inv(camera); hs.append(H)
             image=np.full((h,w,3),(42,118,39),np.uint8)
@@ -40,6 +41,7 @@ def make_broadcast(clip, path, size=(960,540), pan=True):
                 x,y=unproject(H,[[r.x,r.y]])[0]
                 bw,bh=(4,4) if r.role=='ball' else (10,23)
                 box=(x-bw/2,y-bh,x+bw/2,y)
+                if box[2]<0 or box[0]>=w or box[3]<0 or box[1]>=h: continue
                 rows.append((f,r.track_id,r.role,*box))
                 a,b,c,d=map(round,box)
                 cv2.rectangle(image,(a,b),(c,d),colours[r.role],-1)

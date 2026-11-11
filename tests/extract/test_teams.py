@@ -20,7 +20,10 @@ def squads(extra=None):
     return colours,positions
 
 def test_two_kits_split_cleanly():
-    c,p=squads(); roles,meta=assign_roles(c,p)
+    c,p=squads()
+    c[["L","a","b"]]+=np.random.default_rng(0).normal(0,1.5,(len(c),3))
+    roles,meta=assign_roles(c,p)
+    assert not roles.role.eq("referee").any()
     r=roles.set_index('track_id').role
     assert r.loc[1:10].eq('home').all() and r.loc[11:20].eq('away').all()
     assert meta['home_colour'].startswith('#') and meta['home_colour']!=meta['away_colour']
@@ -68,3 +71,27 @@ def test_identical_player_kits_with_special_kits_unknown():
         c.loc[len(c)]=[tid,10,0,0]; p.loc[len(p)]=[0,tid,x,0]
     r,_=assign_roles(c,p)
     assert r.role.eq('unknown').all()
+
+
+def test_sideline_tracks_and_majority_outside_are_dropped():
+    c,p=squads(); p=p.astype({'x':float,'y':float}); p.loc[p.track_id==1,'y']=34.6
+    p.loc[p.track_id==2,'x']=53.1
+    # Median x/y inside on opposite sides; most observations outside.
+    p=p[p.track_id!=3]
+    extra=pd.DataFrame([(f,3,x,y) for f,x,y in [(0,54,0),(1,0,36),(2,-54,0),(3,0,0)]],columns=p.columns)
+    p=pd.concat([p,extra])
+    roles,_=assign_roles(c,p)
+    assert set(roles.track_id).isdisjoint({1,2,3})
+
+
+def test_colour_sampling_is_one_sequential_pass(tmp_path):
+    path=tmp_path/'fake.mp4'; _,boxes=make_broadcast(synthetic_clip(2,10),path)
+    class SequentialReader:
+        def __init__(self,r): self.r=r; self.seen=[]
+        def __iter__(self):
+            for f,im in self.r: self.seen.append(f); yield f,im
+        def read(self,f): raise AssertionError('random seek during colour sampling')
+    with VideoReader(path) as r:
+        reader=SequentialReader(r)
+        assert not track_colours(boxes,reader,samples_per_track=3).empty
+        assert reader.seen==list(range(20))

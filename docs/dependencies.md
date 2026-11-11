@@ -121,7 +121,6 @@ No imported Python dependency is GPL/AGPL; MPL is allowed by that rule.
 | narwhals | 2.28.0 | MIT |
 | networkx | 3.7 | BSD-3-Clause |
 | opencv-python | 4.14.0.94 | MIT wrapper; Apache-2.0 OpenCV |
-| opencv-python-headless | 4.14.0.94 | MIT wrapper; Apache-2.0 OpenCV |
 | pillow | 13.0.0 | MIT-CMU |
 | pydantic | 2.14.3 | MIT |
 | pydantic_core | 2.50.4 | MIT |
@@ -136,7 +135,7 @@ No imported Python dependency is GPL/AGPL; MPL is allowed by that rule.
 | scikit-learn | 1.9.1 | BSD-3-Clause |
 | scipy | 1.18.1 | BSD-3-Clause; bundled permissive numerical-library notices |
 | shellingham | 1.5.4 | ISC |
-| supervision | 0.27.0 | MIT |
+| supervision | 0.28.0 | MIT |
 | sympy | 1.14.0 | BSD-3-Clause |
 | threadpoolctl | 3.8.0 | BSD-3-Clause |
 | tokenizers | 0.23.3 | Apache-2.0 |
@@ -149,15 +148,23 @@ No imported Python dependency is GPL/AGPL; MPL is allowed by that rule.
 | typing-inspection | 0.4.5 | MIT |
 | urllib3 | 2.8.0 | MIT |
 
-Direct extract requirements are torch, rfdetr, opencv-python-headless,
-scikit-learn, scipy and pinned supervision 0.27.0. opencv-python is explicitly
-constrained below 5 alongside headless because supervision requires it and
-OpenCV 5's SDL library collided with pygame in the tested macOS environment.
-No training extra is requested. Weight files stay in RF-DETR's runtime cache;
-only Nano, Small, Medium and Large (Apache-2.0) are accepted by this adapter.
+Direct extract requirements are torch, rfdetr, opencv-python>=4.10,<5,
+scikit-learn, scipy and supervision>=0.19,<0.31. Only the GUI OpenCV
+distribution is declared; headless is not also requested. Supervision 0.19
+introduced the ByteTrack arguments used by our wrapper; 0.31 removed ByteTrack.
+The lock resolves 0.28.0: supervision 0.29/0.30 need pyDeprecate>=0.9, which
+conflicts with RF-DETR 1.x's pyDeprecate<0.8. The resolved detector/tracker API
+is exercised by tests. See the upstream [0.19 ByteTrack API](https://github.com/roboflow/supervision/blob/0.19.0/supervision/tracker/byte_tracker/core.py)
+and [0.28 release metadata](https://pypi.org/pypi/supervision/0.28.0/json).
+
+OpenCV 4.x and pygame both load SDL2 on the tested Mac: duplicate-class
+warnings still occur. No crash was observed; the <5 bound does not prevent
+these warnings. Calibration video decoding will move off OpenCV in a future
+change. No training extra is requested. Weight files stay in RF-DETR's runtime
+cache; only Nano, Small, Medium and Large are accepted by the adapter.
 
 Primary licence sources: [RF-DETR](https://github.com/roboflow/rf-detr/blob/develop/LICENSE),
-[supervision 0.27.0](https://github.com/roboflow/supervision/blob/0.27.0/LICENSE.md),
+[supervision](https://github.com/roboflow/supervision/blob/0.27.0/LICENSE.md),
 [PyTorch](https://github.com/pytorch/pytorch/blob/main/LICENSE),
 [OpenCV wrapper](https://github.com/opencv/opencv-python/blob/master/LICENSE.txt),
 [OpenCV core](https://github.com/opencv/opencv/blob/4.x/LICENSE),

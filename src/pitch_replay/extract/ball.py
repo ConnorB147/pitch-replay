@@ -34,15 +34,43 @@ def select_ball(dets: pd.DataFrame, mappings: list[FrameMapping], fps: float,
                     points.append((f,x,y,float(conf)))
         if not points: continue
         arr = np.array(points)
-        score,prev = arr[:,3].copy(), np.full(len(arr),-1,dtype=int)
+        spots=np.array([[-length/2+11,0],[0,0],[length/2-11,0]])
+        stationary=np.zeros(len(arr),bool)
+        for i,p in enumerate(arr):
+            dt=np.abs(arr[:,0]-p[0])/fps
+            dist=np.linalg.norm(arr[:,1:3]-p[1:3],axis=1)
+            support=arr[(dt<=.6)&(dist<=.6),0]
+            # Detect a long spatially stationary run, allowing projection jitter.
+            # Per-edge speed alone mistakes jitter for a moving real ball.
+            stationary[i]=(len(np.unique(support))>=max(3,round(.5*fps))
+                           and np.ptp(support)/fps>=.8)
+        keep=np.ones(len(arr),bool)
+        for i,p in enumerate(arr):
+            if np.linalg.norm(spots-p[1:3],axis=1).min()>1.: continue
+            dt=np.abs(arr[:,0]-p[0])/fps
+            dist=np.linalg.norm(arr[:,1:3]-p[1:3],axis=1)
+            # Nearby temporal support must actually move; persistent paint
+            # detections alone cannot validate a candidate on a pitch spot.
+            moving=(dt>0)&(dt<=bridge_s)&(dist>.35)&(dist<=max_speed*dt)
+            keep[i]=moving.any() and not stationary[i]
+        stationary=stationary[keep]
+        points=[p for p,k in zip(points,keep) if k]
+        if not points: continue
+        arr=np.array(points)
+        weight=arr[:,3]*np.where(stationary,.05,1.)
+        score,prev = weight.copy(), np.full(len(arr),-1,dtype=int)
         for i in range(1,len(arr)):
             dt = (arr[i,0]-arr[:i,0])/fps
             dist = np.linalg.norm(arr[i,1:3]-arr[:i,1:3],axis=1)
             valid = (dt>0)&(dist<=max_speed*dt)
             if valid.any():
                 choices = np.flatnonzero(valid)
-                j = choices[np.argmax(score[choices])]
-                score[i]+=score[j]; prev[i]=j
+                # Stationary continuations earn little confidence, regardless
+                # of how many consecutive frames the detector sees the mark.
+                reward=np.where(dist[choices]/dt[choices]<.5,weight[i]*.05,weight[i])
+                totals=score[choices]+reward
+                best=int(np.argmax(totals)); j=choices[best]
+                if totals[best]>score[i]: score[i]=totals[best]; prev[i]=j
         path,idx = [],int(np.argmax(score))
         while idx>=0:
             path.append(points[idx]); idx=prev[idx]
