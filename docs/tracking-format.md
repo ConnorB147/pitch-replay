@@ -65,7 +65,7 @@ clamped to available frames. `tracking.DEFAULT_TEAM_COLOURS` supplies the
 home/away defaults `#E63946` and `#2A6FDB` for both importers and synthetic clips.
 `tracking.cache_dir()` selects `PITCH_REPLAY_CACHE` or `~/.cache/pitch-replay`.
 Raw files are scoped per provider/match; converted clip cache keys include
-`pitch_replay.__version__` and the requested time window. Converted clips
+`pitch_replay.__version__`, an importer revision and the requested time window. Converted clips
 are written in a temporary folder and renamed into the cache only when
 complete. SkillCorner detection flags come from kloppy when available,
 otherwise from its already cached raw feed; extrapolated data is not measured.
@@ -108,3 +108,46 @@ and optional `confirmed`: null/missing treats all points as legacy clicks;
 [calibration and error semantics](extract.md#calibration). Mapping-cache `error`
 is NaN for unknown uncertainty (four-point anchors or one-sided propagation);
 reports average finite estimates only and count unknown usable frames.
+
+
+## Optional camera view and attacking direction
+
+`match.json` may contain `home_attacks`: `"left"`, `"right"` or null (the old-file
+default). Right means home attacks toward +x; away attacks in the opposite
+direction. This describes the entire clip. Importers preserve kloppy's
+orientation for the imported period when one direction represents the window;
+the synthetic demo uses right and extraction defaults to unknown unless
+`--home-attacks` is supplied.
+
+Optional `view.parquet` has `frame` (int32) and `polygon` (list of float32),
+where polygon is flat `x0,y0,x1,y1,...` in pitch metres. Each row is a convex,
+nondegenerate polygon of 3–8 vertices, in either winding, describing the
+intersection of the camera view and the pitch rectangle. Frame keys are unique
+and within the clip. Coordinates must be finite and within pitch bounds plus
+0.01 m tolerance. Invalid tables raise `TrackingFormatError`.
+
+`Clip.view` is the optional table. `clip.visible_polygon(frame)` returns an
+(n,2) array, or None for a missing frame in a present table. No view table
+means full-pitch coverage only when `meta.source_video` is null (open tracking
+data). With a source video and no view table, coverage is unknown: re-extract
+the folder; control and lines are hidden until coverage exists.
+Extraction always supplies a view table, including an empty one when coverage
+is never known; it never silently falls back to full-pitch visibility.
+The extractor clips homogeneous pitch coordinates against the camera's
+positive-w and four image-boundary half-planes, so a horizon inside the image
+is supported. Results are stage-cached and published with the tracking bundle.
+
+New measurements require observed home/away rows in usable frames. Shape
+requires four players after the documented keeper rule; control requires three
+per team. Defensive lines require known directions and, for camera-view tables,
+visibility five metres behind the deepest remaining player at both touchlines
+(0.5 m inside the lines), rather than only at that player's y coordinate.
+Typical broadcast views often fail this conservative test.
+Direction inference checks every 10-second window with at least 25 valid
+frames; a sign conflict or median separation below 3 m makes direction unknown.
+Inferred line labels have an asterisk and both HUDs identify inferred direction.
+Summary `frames_measured` counts shape frames; `line_frames` and `space_frames`
+count their respective measurements independently. Current-frame
+measurements are cached in `stats.position_series(clip)`; create a new Clip
+after changing its frames or view. Smoothed speed requires a complete centred
+window and does not bridge gaps. See the README for limits and sprint semantics.

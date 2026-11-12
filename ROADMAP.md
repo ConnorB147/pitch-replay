@@ -5,6 +5,10 @@
 - Football fine-tuned Apache-2.0 detector weights with better small-ball recall.
 - Better identity continuity and optional jersey numbers.
 - Validated football events beyond rough ownership-change pass counts.
+- Space control by time-to-reach using player velocity.
+- Per-half attacking direction in the tracking format.
+- Zone overload measurements within the visible area.
+- Pressure on the ball carrier with explicit visibility limits.
 - A web viewer over the same tracking format.
 
 Assisted calibration and visible-track measurements remain supported while

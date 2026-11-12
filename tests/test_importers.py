@@ -243,3 +243,20 @@ def test_skillcorner_flags_from_loader_skip_raw_restore(tmp_path, monkeypatch):
         pytest.fail("visibility supplied by kloppy must not cause another raw read")
     monkeypatch.setattr("kloppy.io.open_as_file", no_io)
     assert import_open_data("skillcorner", "flagged", end_s=.12).frames.query("role == 'ball'").empty
+
+
+def test_old_import_cache_without_direction_is_invalidated(tmp_path,monkeypatch):
+    from hashlib import sha256
+    from pitch_replay import __version__
+    from pitch_replay.tracking import save_clip
+    from kloppy import metrica
+    monkeypatch.setenv('PITCH_REPLAY_CACHE',str(tmp_path))
+    old_key=sha256(f'{__version__}:metrica:1:0.0:60.0'.encode()).hexdigest()[:24]
+    old=clip_from_kloppy(tiny_dataset()); old.meta.home_attacks=None
+    save_clip(old,tmp_path/old_key)
+    monkeypatch.setattr(metrica,'load_open_data',lambda **kw:tiny_dataset())
+    assert import_open_data('metrica',1).meta.home_attacks=='right'
+    # Subsequent requests must use the newly published cache.
+    def fail(**kw): raise AssertionError('converted cache was not reused')
+    monkeypatch.setattr(metrica,'load_open_data',fail)
+    assert import_open_data('metrica',1).meta.home_attacks=='right'

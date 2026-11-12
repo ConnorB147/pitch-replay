@@ -37,5 +37,5 @@ def synthetic_clip(seconds: float = 10.0, fps: float = 25.0, seed: int = 0) -> C
         x, y = positions[holder]
         rows.append((frame, frame / fps, 24, "ball", x + .6, y, True, 1.0))
     meta = MatchMeta(fps, TeamMeta("Home", DEFAULT_TEAM_COLOURS["home"]), TeamMeta("Away", DEFAULT_TEAM_COLOURS["away"]),
-                     f"Synthetic demonstration (seed {seed})", n, [])
+                     f"Synthetic demonstration (seed {seed})", n, [], home_attacks="right")
     return Clip(meta, pd.DataFrame(rows, columns=FRAME_COLUMNS))

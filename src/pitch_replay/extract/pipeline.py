@@ -15,7 +15,7 @@ from .shots import find_segments
 from .detect import Detector, RFDetrDetector
 from .track import track_people
 from .calibration import PitchMapper, FrameMapping, KeyframeFlowMapper, Calibration, Keyframe
-from .homography import CalibrationError, project
+from .homography import CalibrationError, project, visible_polygon
 from .teams import track_colours, assign_roles
 from .cleanup import stitch_tracks, clean_tracks
 from .ball import select_ball
@@ -29,6 +29,7 @@ class ExtractConfig:
     detector: Detector | None = None
     mapper: PitchMapper | None = None
     cache_dir: Path | None = None
+    home_attacks: str | None = None
 
 
 def _settings(value):
@@ -136,6 +137,23 @@ def run_extract(video: Path, out_dir: Path, config: ExtractConfig,
                 Path(file.name).replace(map_path)
             return result
         mappings=stage('pitch mapping',mapping)
+        length=getattr(getattr(mapper,'calibration',None),'pitch_length',105.)
+        width=getattr(getattr(mapper,'calibration',None),'pitch_width',68.)
+        view_path=cache/f'view-{_key(mapping_key, length, width, Path(__file__).with_name("homography.py").read_text())}.parquet'
+        def camera_view():
+            if view_path.exists(): return pd.read_parquet(view_path)
+            rows=[]
+            for f,m in enumerate(mappings):
+                if not m.usable: continue
+                polygon=visible_polygon(m.H,reader.info.width,reader.info.height,length,width)
+                if polygon is not None: rows.append((f,polygon.astype('float32').ravel()))
+            result=pd.DataFrame(rows,columns=['frame','polygon']).astype({'frame':'int32'})
+            _atomic_parquet(result,view_path)
+            return result
+        view=stage('visible area',camera_view)
+        known=set(view.frame)
+        mappings=[m if not m.usable or f in known else FrameMapping(None,float('inf'),False,m.segment_id)
+                  for f,m in enumerate(mappings)]
         segments=mapping_segments(mappings,shots)
         sid_by_frame={f:i for i,s in enumerate(segments) if s.usable for f in range(s.start_frame,s.end_frame+1)}
         length=getattr(getattr(mapper,'calibration',None),'pitch_length',105.)
@@ -185,8 +203,8 @@ def run_extract(video: Path, out_dir: Path, config: ExtractConfig,
         for r in ball.itertuples(): rows.append((r.frame,r.frame/fps,0,'ball',r.x,r.y,r.observed,r.confidence))
         meta=MatchMeta(fps,TeamMeta('Home',colours['home_colour']),TeamMeta('Away',colours['away_colour']),
                        'Broadcast extraction: visible tracks',n,segments,length,width,
-                       source_video=str(Path(video).resolve()),video_start_s=reader.first/fps)
-        clip=Clip(meta,pd.DataFrame(rows,columns=FRAME_COLUMNS))
+                       source_video=str(Path(video).resolve()),video_start_s=reader.first/fps,home_attacks=config.home_attacks)
+        clip=Clip(meta,pd.DataFrame(rows,columns=FRAME_COLUMNS),view=view)
         def write_artifacts(staging):
             save_clip(clip,staging)
             # Match each actual observed box to its final stitched ID; never draw
@@ -252,7 +270,7 @@ def _publish_artifacts(staging, out_dir):
     Readers should wait for extraction to finish. Three-file replacement cannot
     be atomic against a concurrent reader or process kill on every platform.
     """
-    names=('match.json','frames.parquet','boxes.parquet')
+    names=('match.json','frames.parquet','boxes.parquet','view.parquet')
     backup=Path(tempfile.mkdtemp(prefix='.previous-extract-',dir=out_dir))
     existed=set()
     try:
@@ -265,7 +283,9 @@ def _publish_artifacts(staging, out_dir):
         raise
     (backup/'manifest.json').write_text(json.dumps({'existed':sorted(existed)}))
     try:
-        for name in names: (staging/name).replace(out_dir/name)
+        for name in names:
+            if (staging/name).exists(): (staging/name).replace(out_dir/name)
+            else: (out_dir/name).unlink(missing_ok=True)
         # Record commit before deleting any backup member. Recovery must never
         # restore only the leftovers from interrupted successful cleanup.
         committed=backup/'committed.json'
@@ -294,7 +314,7 @@ def _recover_artifacts(out_dir):
         if state.get('committed'):
             shutil.rmtree(backup); continue
         existed=set(state['existed'])
-        for name in ('match.json','frames.parquet','boxes.parquet'):
+        for name in ('match.json','frames.parquet','boxes.parquet','view.parquet'):
             if (backup/name).exists(): (backup/name).replace(Path(out_dir)/name)
             elif name not in existed: (Path(out_dir)/name).unlink(missing_ok=True)
         shutil.rmtree(backup)

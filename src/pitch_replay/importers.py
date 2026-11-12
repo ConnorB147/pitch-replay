@@ -80,10 +80,26 @@ def clip_from_kloppy(dataset, start_s: float = 0.0, end_s: float | None = None) 
             observed = current.get(key, False)
             rows.append((frame, frame / fps, 0 if key is None else ids[key], role,
                          *pos, observed, float(observed)))
+    # A clip-level direction can only represent one orientation across the window.
+    from kloppy.domain import Orientation
+    orientation = metadata.orientation
+    directions = set()
+    for record, t in zip(records, times):
+        if not first <= round(t * fps) < stop:
+            continue
+        period = record.period.id
+        if orientation in (Orientation.STATIC_HOME_AWAY, Orientation.STATIC_AWAY_HOME) and period != 5:
+            directions.add("right" if orientation == Orientation.STATIC_HOME_AWAY else "left")
+        elif orientation in (Orientation.HOME_AWAY, Orientation.AWAY_HOME) and period in (1, 2, 3, 4):
+            right = (orientation == Orientation.HOME_AWAY) == (period % 2 == 1)
+            directions.add("right" if right else "left")
+        else:
+            directions.add(None)
+    home_attacks = next(iter(directions)) if len(directions) == 1 else None
     meta = MatchMeta(fps, TeamMeta(home.name if home else "Home", DEFAULT_TEAM_COLOURS["home"]),
                      TeamMeta(away.name if away else "Away", DEFAULT_TEAM_COLOURS["away"]),
                      f"Open tracking data via kloppy ({metadata.provider.value})",
-                     n_frames, [], length, width)
+                     n_frames, [], length, width, home_attacks=home_attacks)
     return Clip(meta, pd.DataFrame(rows, columns=FRAME_COLUMNS))
 
 
@@ -95,7 +111,7 @@ def import_open_data(provider: str, match_id: str | int, start_s: float = 0.0,
     if provider not in ("metrica", "skillcorner"):
         raise ValueError("valid providers: metrica, skillcorner")
     frame_range(None, 1, start_s, end_s)
-    key = sha256(f"{__version__}:{provider}:{match_id}:{start_s}:{end_s}".encode()).hexdigest()[:24]
+    key = sha256(f"{__version__}:importer-2:{provider}:{match_id}:{start_s}:{end_s}".encode()).hexdigest()[:24]
     cache = cache_dir() / key
     if (cache / "match.json").exists():
         return load_clip(cache)

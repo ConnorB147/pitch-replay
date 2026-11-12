@@ -110,3 +110,43 @@ def fit_homography(image_pts, pitch_pts, ransac_px: float = 6.0) -> HomographyFi
                 errors.append(float('inf'))
     residual = float(np.sqrt(np.mean(np.square(errors)))) if errors else float('nan')
     return HomographyFit(H, n, residual)
+
+
+def visible_polygon(H_image_to_pitch, image_width, image_height, pitch_length=105., pitch_width=68.):
+    """Clip the pitch in homogeneous coordinates, including cameras with a horizon."""
+    try:
+        P = np.linalg.inv(H_image_to_pitch)
+        # Ground is below the horizon, even when the image centre is sky.
+        centre = H_image_to_pitch @ [image_width/2, image_height, 1.]
+        if not np.isfinite(centre).all() or abs(centre[2]) < 1e-12:
+            return None
+        if (P @ (centre / centre[2]))[2] < 0:
+            P = -P
+    except np.linalg.LinAlgError:
+        return None
+    return _clip_camera(P, image_width, image_height, pitch_length, pitch_width)
+
+
+def _clip_camera(P, image_width, image_height, pitch_length, pitch_width):
+    l, w = pitch_length/2, pitch_width/2
+    polygon = np.array([[-l, -w], [l, -w], [l, w], [-l, w]])
+    for plane in (P[2], P[0], image_width*P[2]-P[0], P[1], image_height*P[2]-P[1]):
+        result = []
+        if len(polygon) < 3:
+            return None
+        for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
+            da, db = np.dot(plane, [*a, 1]), np.dot(plane, [*b, 1])
+            if da >= 0:
+                result.append(a)
+            if (da >= 0) != (db >= 0):
+                result.append(a + (b-a)*(da/(da-db)))
+        polygon = np.array(result)
+    if len(polygon) < 3:
+        return None
+    # Coincident clipping boundaries can introduce duplicate vertices.
+    keep = np.linalg.norm(polygon - np.roll(polygon, 1, axis=0), axis=1) > 1e-7
+    polygon = polygon[keep]
+    if len(polygon) < 3:
+        return None
+    area = abs(np.sum(polygon[:, 0]*np.roll(polygon[:, 1], -1)-polygon[:, 1]*np.roll(polygon[:, 0], -1)))
+    return polygon if area > 1e-8 else None

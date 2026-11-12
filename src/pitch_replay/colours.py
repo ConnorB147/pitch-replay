@@ -53,3 +53,13 @@ def display_colours(kits):
                 result['away']=candidate; break
     result['unknown']=UNKNOWN_COLOUR
     return result
+
+
+def control_tints(colours):
+    """Distinguishable translucent regions, even with grey or white kits."""
+    pair = {role: colours[role] for role in ('home', 'away')}
+    for pitch in PITCH_COLOURS:
+        tinted = [_hex(.28*_rgb(pair[role]) + .72*_rgb(pitch)) for role in ('home', 'away')]
+        if delta_e(*tinted) < 20:
+            return {'home': '#F2A541', 'away': '#5B8DEF'}
+    return pair

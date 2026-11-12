@@ -51,3 +51,28 @@ def test_side_by_side_defaults_to_3840_and_annotates_after_resize(tmp_path,monke
     out=exp.render_video(c,tmp_path/'side.mp4',side_by_side=True)
     with VideoReader(out) as reader: assert (reader.info.width,reader.info.height)==(3840,1080)
     assert seen==[(1080,1920,3)]*2
+
+
+def test_side_by_side_uses_smoothed_speed_in_resized_source_pane(tmp_path,monkeypatch):
+    from pitch_replay.tracking import Clip, save_clip
+    from test_stats import point
+    from test_tracking import meta, rows
+    import pitch_replay.extract.annotate as ann
+    c=Clip(meta(60),rows([point(f,f*.2,track=99) for f in range(60)]))
+    p=tmp_path/'source.mp4'; _,boxes=make_broadcast(c,p,size=(640,360))
+    c.meta.source_video=str(p); folder=tmp_path/'tracking'; save_clip(c,folder)
+    boxes.drop(columns='role').to_parquet(folder/'boxes.parquet',index=False)
+    c=load_clip(folder)
+    seen=[]; original=ann._label
+    def record(image,text,xy,size,*args):
+        seen.append((text,image.shape,xy,size)); return original(image,text,xy,size,*args)
+    monkeypatch.setattr(ann,'_label',record)
+    out=render_video(c,tmp_path/'speed.mp4',RenderOptions(width=1280,height=360,labels='speed'),
+                     start_s=1,end_s=1.04,side_by_side=True)
+    assert seen and all(t=='18 km/h' and shape==(360,640,3) for t,shape,_,_ in seen)
+    with VideoReader(out) as reader:
+        assert reader.info.n_frames==1
+        image=cv2.cvtColor(reader.read(0),cv2.COLOR_BGR2RGB)
+        # Pale cyan speed glyphs survive the actual encoder on the source pane.
+        delta=np.linalg.norm(image[:,:640].astype(float)-[169,232,245],axis=2)
+        assert (delta<55).sum()>5

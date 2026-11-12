@@ -12,7 +12,7 @@ def test_stats_prints_json(tmp_path, capsys):
     save_clip(synthetic_clip(.2), tmp_path)
     assert main(["stats", str(tmp_path)]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert set(data) == {"possession_share", "pass_count", "tracks"}
+    assert set(data) == {"possession_share", "pass_count", "tracks", "teams", "attack_directions"}
 
 
 def test_render_writes_file(tmp_path):

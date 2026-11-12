@@ -69,9 +69,12 @@ class MatchMeta:
     format_version: int = FORMAT_VERSION
     source_video: str | None = None
     video_start_s: float = 0.0
+    home_attacks: str | None = None
 
 
 def validate_frames(frames: pd.DataFrame, meta: MatchMeta) -> pd.DataFrame:
+    if meta.home_attacks not in (None, "left", "right"):
+        raise TrackingFormatError("home_attacks must be left, right or null")
     if meta.format_version != FORMAT_VERSION:
         raise TrackingFormatError(f"unsupported format_version: {meta.format_version}")
     if not np.isfinite(meta.fps) or meta.fps <= 0 or meta.n_frames < 0:
@@ -115,11 +118,46 @@ def validate_frames(frames: pd.DataFrame, meta: MatchMeta) -> pd.DataFrame:
     return result.sort_values(["frame", "track_id"]).reset_index(drop=True)
 
 
+def validate_view(view: pd.DataFrame, meta: MatchMeta) -> pd.DataFrame:
+    """Validate a convex camera footprint; winding may be clockwise or reverse."""
+    if not {"frame", "polygon"} <= set(view.columns):
+        raise TrackingFormatError("view requires frame and polygon columns")
+    result = view[["frame", "polygon"]].copy()
+    try:
+        f = pd.to_numeric(result.frame, errors="raise")
+        if (f.isna().any() or not f.mod(1).eq(0).all()
+                or not f.between(0, meta.n_frames - 1).all() or f.duplicated().any()):
+            raise ValueError("view frame outside bounds or duplicate")
+        result["frame"] = f.astype("int32")
+        polygons = []
+        for values in result.polygon:
+            a = np.asarray(values, dtype=float)
+            if a.ndim != 1 or len(a) % 2 or not 6 <= len(a) <= 16:
+                raise ValueError("polygon needs 3 to 8 vertices")
+            a = a.reshape(-1, 2)
+            if not np.isfinite(a).all() or (np.abs(a) > [meta.pitch_length/2+.01, meta.pitch_width/2+.01]).any():
+                raise ValueError("polygon coordinates outside pitch or nonfinite")
+            # Every other vertex must lie on the same side of every edge.
+            e = np.roll(a, -1, axis=0) - a
+            d = a[None, :, :] - a[:, None, :]
+            cross = e[:, None, 0]*d[:, :, 1] - e[:, None, 1]*d[:, :, 0]
+            area = np.sum(a[:, 0]*np.roll(a[:, 1], -1)-a[:, 1]*np.roll(a[:, 0], -1))
+            if (abs(area) < 1e-8 or len(np.unique(a, axis=0)) != len(a)
+                    or not ((cross >= -1e-7).all() or (cross <= 1e-7).all())):
+                raise ValueError("polygon must be convex and nondegenerate")
+            polygons.append(a.astype("float32").ravel())
+        result["polygon"] = polygons
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TrackingFormatError(f"invalid view polygon/frame: {exc}") from exc
+    return result.sort_values("frame").reset_index(drop=True)
+
+
 @dataclass(eq=False)
 class Clip:
     """Validated clip. Treat frames as immutable; build a new Clip after edits."""
     meta: MatchMeta
     frames: pd.DataFrame
+    view: pd.DataFrame | None = None
     _folder: Path | None = field(default=None, init=False, repr=False)
     _index: dict = field(init=False, repr=False)
     _empty: pd.DataFrame = field(init=False, repr=False)
@@ -127,6 +165,9 @@ class Clip:
 
     def __post_init__(self):
         self.frames = validate_frames(self.frames, self.meta)
+        if self.view is not None:
+            self.view = validate_view(self.view, self.meta)
+        self._view_index = {} if self.view is None else dict(zip(self.view.frame, self.view.polygon))
         self._index = {}
         for key, indices in self.frames.groupby("frame", sort=False).indices.items():
             self._index[int(key)] = slice(int(indices[0]), int(indices[-1]) + 1)
@@ -144,6 +185,17 @@ class Clip:
         index = self._index.get(frame)
         return self._empty if index is None else self.frames.iloc[index]
 
+    def visible_polygon(self, frame: int) -> np.ndarray | None:
+        if not 0 <= frame < self.meta.n_frames:
+            return None
+        if self.view is None:
+            if self.meta.source_video is not None:
+                return None
+            l, w = self.meta.pitch_length/2, self.meta.pitch_width/2
+            return np.array([[-l, -w], [l, -w], [l, w], [-l, w]])
+        polygon = self._view_index.get(frame)
+        return None if polygon is None else np.asarray(polygon).reshape(-1, 2)
+
     def usable(self, frame: int) -> bool:
         return 0 <= frame < self.meta.n_frames and bool(self._usable[frame])
 
@@ -151,9 +203,14 @@ class Clip:
 def save_clip(clip: Clip, folder: Path) -> None:
     folder = Path(folder)
     frames = validate_frames(clip.frames, clip.meta)
+    view = None if clip.view is None else validate_view(clip.view, clip.meta)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "match.json").write_text(json.dumps(asdict(clip.meta), indent=2) + "\n")
     frames.to_parquet(folder / "frames.parquet", index=False)
+    if view is None:
+        (folder / "view.parquet").unlink(missing_ok=True)
+    else:
+        view.to_parquet(folder / "view.parquet", index=False)
     clip._folder = folder.resolve()
 
 
@@ -168,7 +225,8 @@ def load_clip(folder: Path) -> Clip:
         data["home"] = TeamMeta(**data["home"])
         data["away"] = TeamMeta(**data["away"])
         data["segments"] = [Segment(**s) for s in data["segments"]]
-        clip = Clip(MatchMeta(**data), pd.read_parquet(folder / "frames.parquet"))
+        clip = Clip(MatchMeta(**data), pd.read_parquet(folder / "frames.parquet"),
+                    pd.read_parquet(folder / "view.parquet") if (folder / "view.parquet").exists() else None)
         clip._folder = folder.resolve()
         return clip
     except TrackingFormatError:

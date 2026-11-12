@@ -13,7 +13,7 @@ this repository, and from its root run:
 ```sh
 uv venv --python 3.12
 uv pip install -e ".[dev]"
-uv run pitch-replay demo
+uv run --no-editable pitch-replay demo
 ```
 
 The demo fetches ten seconds of open Metrica tracking data; if unavailable,
@@ -36,13 +36,13 @@ provenance are rejected rather than treated as measured.
 ## Commands
 
 ```sh
-uv run pitch-replay demo --offline --no-view -o build/demo
-uv run pitch-replay import metrica --match-id 1 --start 0 --end 60 -o build/open
-uv run pitch-replay import skillcorner --match-id 1925299 --start 0 --end 60 -o build/open
-uv run pitch-replay view build/demo
-uv run pitch-replay stats build/demo
-uv run pitch-replay render build/demo -o build/demo.mp4 --trails --shape
-uv run pitch-replay render build/demo -o build/pitch.mp4 --size 1280x720 --start 1 --end 5 --heatmap home --no-hud --no-labels
+uv run --no-editable pitch-replay demo --offline --no-view -o build/demo
+uv run --no-editable pitch-replay import metrica --match-id 1 --start 0 --end 60 -o build/open
+uv run --no-editable pitch-replay import skillcorner --match-id 1925299 --start 0 --end 60 -o build/open
+uv run --no-editable pitch-replay view build/demo --control --lines --labels speed
+uv run --no-editable pitch-replay stats build/demo
+uv run --no-editable pitch-replay render build/demo -o build/demo.mp4 --trails --shape --control --lines --labels speed
+uv run --no-editable pitch-replay render build/demo -o build/pitch.mp4 --size 1280x720 --start 1 --end 5 --heatmap home --no-hud --no-labels
 ```
 
 Video export uses the stock `imageio-ffmpeg` wheel and its bundled executable;
@@ -70,7 +70,9 @@ or supply their own appropriately licensed build. See the
 | Up / Down | Faster / slower: 0.25×, 0.5×, 1×, 2×, 4×, 8× |
 | 1 / 2 / 3 / 4 | Set 0.5× / 1× / 2× / 4× |
 | R | Restart |
-| L | Toggle track labels |
+| L | Cycle labels: track ID / smoothed speed / off |
+| C | Toggle nearest-player space control |
+| D | Toggle defensive lines |
 | T | Toggle trails |
 | H | Cycle heatmap off / home / away |
 | S | Toggle team shape |
@@ -100,6 +102,62 @@ selected-track speed and distance reflect the displayed frame. Team hulls
 and trails use observed samples in usable frames, with trails broken at gaps.
 A zero-frame clip draws a normal empty pitch.
 
+## Position statistics
+
+`view` and `render` accept `--control`, `--lines` and `--labels id|speed|off`;
+`--no-labels` is an alias for `--labels off`. The full HUD shows `SPACE (visible now)`
+and `SHAPE (now)` for the current frame. The compact side-by-side HUD adds
+space shares when control is on. `stats` prints whole-clip team means,
+separate shape (`frames_measured`), line (`line_frames`) and space (`space_frames`)
+frame counts, smoothed top speed and sprint counts per track as JSON;
+a single line on stderr says whether attacking directions come from metadata,
+were inferred, or are unknown. Undefined JSON measurements are null.
+
+Space control assigns each visible one-metre cell to its nearest observed
+player. It is nearest-player, not a physical model: acceleration, facing,
+velocity and reaction time are ignored. It needs at least three observed
+players per team. Exact ties stay unassigned; shares use all visible cells,
+so they can sum to less than 100%. Control tints fall back to warm home / cool away when translucent kit colours
+are too similar; HUD swatches identify the pair. Extracted camera footprints limit shading;
+missing camera coverage hides control. Open tracking without a view table
+uses the full pitch only when `source_video` is null. Older extracted folders
+with `source_video` but no `view.parquet` have unknown coverage: control and
+lines stay hidden. Re-extract them to obtain camera footprints.
+
+Team shape is of the players in shot (`n` is shown): width is the y extent,
+length is the x extent, and area is the convex hull area. At least four players
+must remain. When directions are known, the deepest player is excluded only
+inside his own penalty area and at least three metres behind the next player.
+Direction is explicit in `home_attacks`, or inferred from the median team mean-x
+difference (at least three metres, with four observed players per team).
+Each 10-second window with at least 25 valid frames must agree in sign and
+have at least a three-metre median separation. A change of ends or ambiguous
+window leaves direction unknown. Inferred lines carry `*`, and both HUDs say
+"direction inferred". Interleaved teams may leave direction unknown.
+
+Defensive-line height is the deepest remaining player's distance from his own
+goal line. Lines are hidden when the back line may be out of shot: extracted
+views must contain points five metres behind the candidate line at both
+touchlines (0.5 m inside each touchline). On a typical broadcast camera
+defensive lines are often hidden because this full-width rear margin is
+out of shot. This conservative visibility margin is a heuristic, not proof
+every defender is visible.
+Unknown direction also hides lines. Set `extract --home-attacks left|right`
+when known; right means home attacks toward +x. A single direction applies to
+the whole clip; split clips at changes of ends.
+
+Speed labels show whole numbers with a smaller `km/h` unit, pale cyan below
+the sprint threshold and amber at or above it. The HUD identifies the label
+mode as `labels: speed (km/h)`. Speeds come from centred displacement over a 0.6-second
+window, requiring every intervening frame to be present, observed and usable.
+Window edges, gaps and speeds above 12 m/s are blank. Sprints merge above-threshold samples separated only by unknown (NaN)
+speeds; any measured speed below 7 m/s splits a run. At least one second of
+measured above-threshold frames is required; unknown time does not count. Short bursts and sharp
+turns can be reduced by smoothing. Selected-track sprint counts cover the
+whole clip and are labelled accordingly. All new statistics use home/away
+observations only; unknowns, referees, balls and carried positions contribute
+nothing.
+
 ## Limits
 
 Measurements cover tracks **while on screen**, not an entire match or a
@@ -119,10 +177,10 @@ offside or event recognition is implemented.
 
 ```sh
 uv pip install -e ".[dev,extract]"
-uv run --extra extract pitch-replay calibrate YOUR_CLIP.mp4 -o build/calibration.json
-uv run --extra extract pitch-replay extract YOUR_CLIP.mp4 -o build/tracking --calibration build/calibration.json
-uv run pitch-replay view build/tracking
-uv run --extra extract pitch-replay render build/tracking -o build/side.mp4 --side-by-side
+uv run --no-editable --extra extract pitch-replay calibrate YOUR_CLIP.mp4 -o build/calibration.json
+uv run --no-editable --extra extract pitch-replay extract YOUR_CLIP.mp4 -o build/tracking --calibration build/calibration.json
+uv run --no-editable pitch-replay view build/tracking
+uv run --no-editable --extra extract pitch-replay render build/tracking -o build/side.mp4 --side-by-side
 ```
 
 Bring your own footage; its rights are your responsibility. The far touchline
@@ -160,9 +218,9 @@ needs a normal display.
 Run the tests from the repository root:
 
 ```sh
-SDL_VIDEODRIVER=dummy uv run --extra extract pytest -q
-uv run --extra extract pytest -m models -q
-uv run pytest -m network -q
+SDL_VIDEODRIVER=dummy uv run --no-editable --extra extract pytest -q
+uv run --no-editable --extra extract pytest -m models -q
+uv run --no-editable pytest -m network -q
 ```
 
 The live download test uses a fresh temporary cache and is deselected by default; the renderer budget test

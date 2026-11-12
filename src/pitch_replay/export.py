@@ -76,7 +76,11 @@ def render_video(clip: Clip, out_path: Path, opts: RenderOptions | None = None,
             scaled_boxes[['x1','x2']]*=w/source.shape[1]
             scaled_boxes[['y1','y2']]*=h/source.shape[0]
             resized=cv2.resize(source,(w,h),interpolation=cv2.INTER_AREA)
-            annotated=annotate_frame(resized,scaled_boxes,roles,renderer.colours,opts.labels)
+            if opts.label_mode == 'speed':
+                speeds={int(t):renderer._smooth.get((frame,int(t)),float('nan')) for t in scaled_boxes.track_id}
+                annotated=annotate_frame(resized,scaled_boxes,roles,renderer.colours,opts.labels,speeds=speeds)
+            else:
+                annotated=annotate_frame(resized,scaled_boxes,roles,renderer.colours,opts.label_mode == 'id')
             canvas=np.zeros((opts.height,opts.width,3),np.uint8)
             x,y=(left_width-w)//2,(opts.height-h)//2
             canvas[y:y+h,x:x+w]=annotated

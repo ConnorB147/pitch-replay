@@ -29,3 +29,12 @@ def test_extractor_docs_describe_actual_sdl_warning():
         assert 'duplicate' in text.lower() and 'SDL2' in text
         assert 'no crash' in text.lower()
     assert 'decoding' in (ROOT/'ROADMAP.md').read_text()
+
+
+def test_position_docs_explain_conservative_camera_coverage():
+    extending=(ROOT/'docs/extending.md').read_text()
+    assert 'both touchlines' in extending
+    assert 'five metres' in extending
+    assert 'source_video' in extending and 're-extract' in extending
+    readme=(ROOT/'README.md').read_text()
+    assert 'typical broadcast camera' in readme and 'often hidden' in readme

@@ -46,6 +46,11 @@ def _parser():
     for command in ("view", "stats", "render"):
         p = sub.add_parser(command)
         p.add_argument("folder", type=Path)
+        if command in ('view', 'render'):
+            p.add_argument('--control', action='store_true')
+            p.add_argument('--lines', action='store_true')
+            p.add_argument('--labels', choices=('id','speed','off'), default='id')
+            p.add_argument('--no-labels', dest='labels', action='store_const', const='off')
         if command == "render":
             p.add_argument("-o", type=Path, required=True)
             p.add_argument("--size")
@@ -57,7 +62,7 @@ def _parser():
             p.add_argument("--shape", action="store_true")
             p.add_argument("--heatmap", choices=("home", "away"))
             p.add_argument("--no-hud", action="store_true")
-            p.add_argument("--no-labels", action="store_true")
+
     for command in ('calibrate','extract'):
         p = sub.add_parser(command)
         p.add_argument('video',type=Path)
@@ -76,6 +81,7 @@ def _parser():
             p.add_argument('--resolution',type=int,default=768)
             p.add_argument('--device',choices=['auto','mps','cuda','cpu'],default='auto')
             p.add_argument('--no-cache',action='store_true')
+            p.add_argument('--home-attacks',choices=['left','right'])
     return parser
 
 
@@ -103,7 +109,7 @@ def _extract_command(args):
         detector=UltralyticsDetector(args.detector_weights,args.device)
     else:
         detector=RFDetrDetector(args.model_size,args.resolution,args.device,weights=args.detector_weights)
-    cfg=ExtractConfig(args.start,args.end,args.device,detector,mapper)
+    cfg=ExtractConfig(args.start,args.end,args.device,detector,mapper,home_attacks=args.home_attacks)
     def progress(stage,i,n):
         print(f'{stage}: {i}/{n}',flush=True)
     if args.no_cache:
@@ -138,13 +144,16 @@ def main(argv: list[str] | None = None) -> int:
             dimensions = _size(args.size or ("3840x1080" if args.side_by_side else "1920x1080")) if args.command == "render" else None
             clip = load_clip(args.folder)
             if args.command == "view":
-                run_viewer(clip)
+                run_viewer(clip, RenderOptions(control=args.control, lines=args.lines, labels=args.labels))
             elif args.command == "stats":
-                print(json.dumps(summary(clip), indent=2, allow_nan=False))
+                result = summary(clip)
+                print(json.dumps(result, indent=2, allow_nan=False))
+                source = result['attack_directions']['source']
+                print('Attack directions: ' + ('metadata' if source == 'metadata' else 'inferred' if source else 'unknown'), file=sys.stderr)
             else:
                 opts = RenderOptions(width=dimensions[0], height=dimensions[1], trails=args.trails,
                                      shape=args.shape, heatmap=args.heatmap,
-                                     hud=not args.no_hud, labels=not args.no_labels)
+                                     hud=not args.no_hud, labels=args.labels, control=args.control, lines=args.lines)
                 render_video(clip, args.o, opts, args.start, args.end,side_by_side=args.side_by_side,video=args.video)
         return 0
     except (ValueError, OSError, RuntimeError, KloppyError) as exc:

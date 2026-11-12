@@ -46,7 +46,12 @@ def run_viewer(clip: Clip, opts: RenderOptions | None = None, max_frames: int | 
                     elif key == pygame.K_r:
                         playback.restart()
                     elif key == pygame.K_l:
-                        opts.labels = not opts.labels
+                        states = ('id', 'speed', 'off')
+                        opts.labels = states[(states.index(opts.label_mode)+1) % 3]
+                    elif key == pygame.K_c:
+                        opts.control = not opts.control
+                    elif key == pygame.K_d:
+                        opts.lines = not opts.lines
                     elif key == pygame.K_t:
                         opts.trails = not opts.trails
                     elif key == pygame.K_h:

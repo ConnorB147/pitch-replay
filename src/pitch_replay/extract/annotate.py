@@ -3,10 +3,13 @@ import cv2
 import numpy as np
 import pandas as pd
 from ..colours import display_colours
+from .. import stats
 
 
 def annotate_frame(image_bgr: np.ndarray, boxes: pd.DataFrame, roles: dict[int,str],
-                   colours: dict[str,str], labels: bool = True) -> np.ndarray:
+                   colours: dict[str,str], labels: str | bool = True,
+                   speeds: dict[int,float] | None = None) -> np.ndarray:
+    mode = "id" if labels is True else "off" if labels is False else labels
     image=cv2.cvtColor(image_bgr,cv2.COLOR_BGR2RGB)
     colours=display_colours(colours)
     unit=min(image.shape[1]/1920,image.shape[0]/1080)
@@ -31,8 +34,26 @@ def annotate_frame(image_bgr: np.ndarray, boxes: pd.DataFrame, roles: dict[int,s
             axes=(max(6,round((r.x2-r.x1)*.65)),max(2,round((r.x2-r.x1)*.2)))
             cv2.ellipse(image,(x,y),axes,0,0,360,dark,outline,cv2.LINE_AA)
             cv2.ellipse(image,(x,y),axes,0,0,360,colour,stroke,cv2.LINE_AA)
-            if labels:
+            if mode != 'off':
                 text=str(int(r.track_id)); xy=(x,round(r.y1)-5)
-                cv2.putText(image,text,xy,cv2.FONT_HERSHEY_SIMPLEX,max(.4,.6*unit),dark,outline,cv2.LINE_AA)
-                cv2.putText(image,text,xy,cv2.FONT_HERSHEY_SIMPLEX,max(.4,.6*unit),colour,stroke,cv2.LINE_AA)
+                if mode == 'speed':
+                    speed = (speeds or {}).get(int(r.track_id),float('nan'))
+                    if role not in ('home','away') or not np.isfinite(speed):
+                        continue
+                    text=f'{speed*3.6:.0f} km/h'
+                    colour=(255,203,105) if speed >= stats.SPRINT_THRESHOLD_MPS else (169,232,245)
+                _label(image,text,xy,max(.4,.6*unit),colour,dark,stroke,outline)
     return image
+
+
+def _label(image,text,xy,size,colour,dark,stroke,outline):
+    if text.endswith(' km/h'):
+        number=text.split(' ',1)[0]
+        width=cv2.getTextSize(number,cv2.FONT_HERSHEY_SIMPLEX,size,stroke)[0][0]
+        # Keep the semantic text available to annotation consumers; render units smaller.
+        for ink,thickness in ((dark,outline),(colour,stroke)):
+            cv2.putText(image,number,xy,cv2.FONT_HERSHEY_SIMPLEX,size,ink,thickness,cv2.LINE_AA)
+            cv2.putText(image,' km/h',(xy[0]+width,xy[1]),cv2.FONT_HERSHEY_SIMPLEX,size*.7,ink,thickness,cv2.LINE_AA)
+    else:
+        for ink,thickness in ((dark,outline),(colour,stroke)):
+            cv2.putText(image,text,xy,cv2.FONT_HERSHEY_SIMPLEX,size,ink,thickness,cv2.LINE_AA)

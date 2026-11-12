@@ -107,7 +107,9 @@ def many_track_clip():
 @pytest.mark.parametrize("many_tracks,trails", [(False, False), (False, True), (True, True)])
 def test_frame_time_budget(many_tracks, trails):
     c = many_track_clip() if many_tracks else synthetic_clip()
-    r, opts = Renderer(c), RenderOptions(trails=trails, selected_track=1)
+    r, opts = Renderer(c), RenderOptions(trails=trails, selected_track=1, control=not many_tracks,
+                                               lines=not many_tracks, labels="speed", shape=not many_tracks,
+                                               heatmap="home" if not many_tracks else None)
     r.frame_image(150, opts)
     start = time.perf_counter()
     for f in range(150, 170):

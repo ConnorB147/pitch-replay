@@ -92,3 +92,34 @@ defaults false; side-by-side export enables it and defaults to 3840×1080.
 Transform boxes into the resized pane before calling `annotate_frame`.
 Output publishers must serialize before replacing existing artifacts and
 preserve recovery backups outside disposable staging on interrupted rollback.
+
+
+## Add a position stat
+
+Keep numerical statistics in `stats.py` with numpy/pandas only; optional vision
+libraries must never be needed by the viewer. Filter to observed `home`/`away`
+rows in usable frames before computing. Never fill an unknown measurement with
+zero. Use None for an undefined frame result, NaN in a series and null in JSON.
+
+Read `clip.visible_polygon(frame)` before measuring a spatial region: None
+means coverage is unknown and the measurement must be hidden. When `clip.view`
+is None and `clip.meta.source_video` is null, the contract supplies the full
+pitch for open tracking data. With a source video and no view table, coverage
+is unknown: re-extract before enabling regional measurements. Mask
+cell centres outside the polygon and exclude them from spatial denominators.
+For a defensive line, require both points five metres behind the candidate
+boundary at both touchlines, 0.5 m inside each touchline, to be inside the
+polygon: `(x_line - sign * 5, ±(pitch_width/2 - 0.5))`. The polygon is convex,
+so these endpoints cover the full-width rear margin. A visible player at the
+picture edge is not evidence that deeper players do not exist. This is a
+conservative defensive-line rule, not a universal visibility model: other
+spatial statistics must define and test their own required region. Typical
+broadcast views often hide defensive lines under this rule. Use `attack_directions(clip)` and suppress
+any direction-dependent result if it returns None.
+
+Expose current-frame results through `position_series(clip)` for renderer and
+summary reuse, precomputing or caching the numerical work. Treat Clip data as
+immutable. Add exact-value tests for partial views, missing views, unobserved
+teams, unknown roles and unusable frames before implementation. Keep the
+all-overlay 1080p frame budget below 25 ms and a 750-frame series below two
+seconds. Drawing belongs in `renderer.py` with skia, shared by window and export.
