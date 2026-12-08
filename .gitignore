@@ -6,3 +6,6 @@ __pycache__/
 .pitch-replay-cache/
 build/
 dist/
+.DS_Store
+*.mp4
+.ruff_cache/
