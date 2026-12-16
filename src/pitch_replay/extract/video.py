@@ -17,8 +17,26 @@ class VideoInfo:
     height: int
 
 
+def _straightening_maps(width, height, lens_k):
+    """For each output pixel, the source pixel to read, so painted straight lines come out straight."""
+    y, x = np.mgrid[0:height, 0:width].astype(np.float32)
+    dx, dy = x - width / 2, y - height / 2
+    stretch = 1 + lens_k * (dx**2 + dy**2) / (width / 2) ** 2
+    return (width / 2 + dx * stretch).astype(np.float32), (height / 2 + dy * stretch).astype(np.float32)
+
+
+def straighten_points(points, width: int, height: int, lens_k: float) -> np.ndarray:
+    """Source pixels -> pixels in the straightened frames a VideoReader with this lens_k returns."""
+    offset = np.asarray(points, float).reshape(-1, 2) - [width / 2, height / 2]
+    straight = offset
+    for _ in range(10):  # inverts the stretch above; converges in a few steps for |k| < 0.1
+        radius2 = (straight**2).sum(axis=1, keepdims=True) / (width / 2) ** 2
+        straight = offset / (1 + lens_k * radius2)
+    return straight + [width / 2, height / 2]
+
+
 class VideoReader:
-    def __init__(self, path: Path, start_s: float = 0.0, end_s: float | None = None):
+    def __init__(self, path: Path, start_s: float = 0.0, end_s: float | None = None, lens_k: float = 0.0):
         self.path = Path(path)
         self._cap = cv2.VideoCapture(str(path))
         if not self._cap.isOpened():
@@ -42,6 +60,7 @@ class VideoReader:
             int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
         )
         self._next = -1
+        self._maps = _straightening_maps(self.info.width, self.info.height, lens_k) if lens_k else None
 
     def __enter__(self):
         return self
@@ -62,7 +81,7 @@ class VideoReader:
         if not ok:
             raise ValueError(f"Cannot decode video frame {source}: {self.path}")
         self._next = source + 1
-        return image
+        return image if self._maps is None else cv2.remap(image, *self._maps, cv2.INTER_LINEAR)
 
     def __iter__(self) -> Iterator[tuple[int, np.ndarray]]:
         for frame in range(self.info.n_frames):

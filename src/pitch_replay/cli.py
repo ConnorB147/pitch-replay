@@ -89,7 +89,26 @@ def _parser():
             )
             p.add_argument("--no-cache", action="store_true")
             p.add_argument("--home-attacks", choices=["left", "right"])
+    court = sub.add_parser("court", help="draw the court lines over a clip to check a calibration")
+    court.add_argument("video", type=Path)
+    court.add_argument("--calibration", type=Path, required=True)
+    court.add_argument("-o", type=Path, required=True)
+    court.add_argument("--start", type=float, default=0.0)
+    court.add_argument("--end", type=float)
     return parser
+
+
+def _court_command(args):
+    if not args.video.is_file():
+        raise ValueError(f"Unreadable video: {args.video}")
+    from .extract import require_extract
+
+    require_extract()
+    from .extract.court_mapping import load_court_calibration, render_court_check
+
+    calibration = load_court_calibration(args.calibration)
+    matched, total = render_court_check(args.video, calibration, args.o, args.start, args.end)
+    print(f"court found in {matched} of {total} frames; saved {args.o}")
 
 
 def _extract_command(args):
@@ -179,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command in ("calibrate", "extract"):
             _extract_command(args)
+        elif args.command == "court":
+            _court_command(args)
         else:
             dimensions = (
                 _size(args.size or ("3840x1080" if args.side_by_side else "1920x1080"))

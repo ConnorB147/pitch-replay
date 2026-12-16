@@ -1,0 +1,34 @@
+{
+  "n_frames": 193419,
+  "lens_k": 0.042,
+  "graphics": [[260, 555, 1015, 665], [1135, 600, 1215, 675]],
+  "clicked": {
+    "61259": {
+      "left_corner_far": [376.7, 300],
+      "left_three_baseline_far": [356.7, 314.7],
+      "left_lane_baseline_far": [237.3, 389],
+      "left_inner_baseline_far": [220, 401.7],
+      "left_inner_baseline_near": [92.7, 481.7],
+      "left_lane_baseline_near": [68.3, 497],
+      "left_lane_free_throw_far": [707.7, 411.3],
+      "left_lane_free_throw_near": [601.3, 522.7],
+      "left_inner_free_throw_far": [694.7, 424.7],
+      "left_inner_free_throw_near": [616.7, 506.7],
+      "left_coach_mark_far": [1007.3, 326]
+    },
+    "50895": {
+      "right_lane_free_throw_far": [573.3, 417.7],
+      "right_lane_free_throw_near": [682.7, 532.3],
+      "right_inner_free_throw_far": [586.7, 430.7],
+      "right_inner_free_throw_near": [667.3, 516.7],
+      "right_coach_mark_far": [252.7, 332.7],
+      "right_corner_far": [922.3, 292.7],
+      "right_three_baseline_far": [944, 307.3],
+      "right_lane_baseline_far": [1067.3, 384],
+      "right_inner_baseline_far": [1088.3, 396.7],
+      "right_inner_baseline_near": [1221.7, 479.3],
+      "right_lane_baseline_near": [1246.7, 495]
+    }
+  },
+  "derived": [22289, 52651, 145439]
+}

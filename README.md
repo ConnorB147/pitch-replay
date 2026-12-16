@@ -201,6 +201,22 @@ error; four-point fits and one-sided propagation report unknown error.
 Unusable segments distinguish camera-away shots from missing pitch mapping. [Extension examples](docs/extending.md)
 cover detectors, pitch mappers, stats and renderer layers.
 
+## Basketball (in progress on the `basketball` branch)
+
+This branch is being converted from football to NBA basketball. So far it can find the court in a broadcast:
+
+```sh
+pitch-replay court GAME.mp4 --calibration calibrations/2016_finals_game_7.json -o build/check.mp4 --start 1225 --end 1285
+```
+
+This draws the court lines over the clip, so you can check that they sit on the painted ones. Frames it can't
+place, such as close-ups, are labelled "no court match".
+
+Each game needs one calibration file: `clicked` holds landmark pixels for one clear frame of each end (names are
+in `court_model.landmarks()`), `derived` lists midcourt frames it solves by itself, `graphics` are boxes around
+anything that stays still on screen (score graphic, network logo), `lens_k` is the lens curvature, and `n_frames`
+ties the file to one video. Frame numbers count from 0.
+
 ## Licence and troubleshooting
 
 The project is MIT. Neither the default nor extract install imports a GPL/AGPL
