@@ -14,12 +14,14 @@ import imageio_ffmpeg
 import numpy as np
 
 from ..court_model import court_lines, landmarks
+from .game_clock import ClockSettings
 from .homography import CalibrationError, fit_homography
 from .video import VideoReader, straighten_points
 
 MIN_MATCHES = 20  # features agreeing on one camera move; close-ups and replays fall below this
 MIN_LINE_SHARE = 0.3  # share of the visible court lines that must sit on a dark painted line
 LINE_DARKNESS = 22  # how much darker than the floor (0-255) a painted line is
+FOLLOW_FRAMES = 15  # frames to follow the camera before matching a reference again, which is ten times slower
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class CourtCalibration:
     graphics: list[tuple[int, int, int, int]]  # score graphic, network logo: (left, top, right, bottom) to ignore
     clicked: dict[int, dict[str, tuple[float, float]]]  # frame -> landmark -> source pixel
     derived: list[int]  # frames worked out from earlier references, in this order
+    clock: ClockSettings
 
 
 def load_court_calibration(path: Path) -> CourtCalibration:
@@ -39,6 +42,10 @@ def load_court_calibration(path: Path) -> CourtCalibration:
         calibration = CourtCalibration(
             int(data["n_frames"]), float(data["lens_k"]), [tuple(map(int, box)) for box in data["graphics"]], clicked,
             [int(f) for f in data["derived"]],
+            ClockSettings(
+                tuple(map(int, data["clock"]["period_box"])), tuple(map(int, data["clock"]["time_box"])),
+                {int(f): str(shown) for f, shown in data["clock"]["samples"].items()},
+            ),
         )
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise CalibrationError(f"Invalid court calibration {path}: {exc!r}") from exc
@@ -136,6 +143,7 @@ class CourtMapper:
         self._sift = cv2.SIFT_create(6000)
         self._references = {}  # frame -> (keypoint pixels, descriptors, court_to_image)
         self._latest = None
+        self._previous = None  # (small grey frame, court_to_image, frames since a full match)
         with VideoReader(video, lens_k=calibration.lens_k) as reader:
             info = reader.info
             if info.n_frames != calibration.n_frames:
@@ -206,9 +214,38 @@ class CourtMapper:
         height, width = image.shape[:2]
         return P if share >= MIN_LINE_SHARE and is_wide_view(P, width, height) else None
 
+    def _follow(self, small):
+        """The previous frame's mapping moved by the camera motion since, or None after a cut."""
+        previous, P, _ = self._previous
+        points = cv2.goodFeaturesToTrack(previous, 400, 0.01, 8, mask=cv2.resize(self._mask, previous.shape[::-1]))
+        if points is None or len(points) < MIN_MATCHES:
+            return None
+        moved, ok, _ = cv2.calcOpticalFlowPyrLK(previous, small, points, None, winSize=(21, 21), maxLevel=3)
+        ok = ok.ravel() > 0
+        if ok.sum() < MIN_MATCHES:
+            return None
+        move, inliers = cv2.findHomography(points[ok] * 2, moved[ok] * 2, cv2.USAC_MAGSAC, 3)
+        # Players move on their own, but after a cut hardly any points agree.
+        return move @ P if move is not None and inliers.sum() > len(points) / 2 else None
+
     def locate(self, image: np.ndarray) -> np.ndarray | None:
-        """Court feet -> pixels for a straightened frame, or None if it isn't a wide shot of the court."""
-        return self._match(image, self._features(image), (12, 8, 6, 5, 5))
+        """Court feet -> pixels for a straightened frame, or None if it isn't a wide shot of the court.
+
+        Fastest on consecutive frames, where it only has to follow the camera.
+        """
+        height, width = image.shape[:2]
+        small = cv2.resize(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (width // 2, height // 2), interpolation=cv2.INTER_AREA)
+        P, since_match = None, 0
+        if self._previous is not None and self._previous[2] < FOLLOW_FRAMES:
+            followed = self._follow(small)
+            if followed is not None:
+                snapped, share = snap_to_lines(image, followed, (5, 4, 4), self._mask)
+                if share >= MIN_LINE_SHARE and is_wide_view(snapped, width, height):
+                    P, since_match = snapped, self._previous[2] + 1
+        if P is None:
+            P = self._match(image, self._features(image), (12, 8, 6, 5, 5))
+        self._previous = None if P is None else (small, P, since_match)
+        return P
 
 
 def draw_court(image: np.ndarray, court_to_image: np.ndarray) -> np.ndarray:

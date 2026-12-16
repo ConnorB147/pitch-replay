@@ -98,7 +98,8 @@ def broadcast(tmp_path):
     writer.release()
     table = landmarks()
     clicked = {"0": {n: to_image(views[0], [table[n]])[0][0].tolist() for n in CLICKS}}
-    calibration = {"n_frames": 4, "lens_k": 0, "graphics": [], "clicked": clicked, "derived": [1]}
+    calibration = {"n_frames": 4, "lens_k": 0, "graphics": [], "clicked": clicked, "derived": [1],
+                   "clock": {"period_box": [0, 0, 1, 1], "time_box": [0, 0, 1, 1], "samples": {}}}
     return path, views, calibration
 
 
