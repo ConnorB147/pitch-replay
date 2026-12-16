@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, asdict, is_dataclass
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import tempfile
 import shutil
@@ -115,10 +116,20 @@ def mapping_segments(mappings, shots):
     return result
 
 
+def _atomic_write(path, write):
+    """Call write(temporary path), then move the finished file into place."""
+    # Windows can't write to or rename a temporary file that is still open, so close it first.
+    handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=path.suffix)
+    os.close(handle)
+    try:
+        write(temporary)
+        Path(temporary).replace(path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def _atomic_parquet(df, path):
-    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".parquet") as f:
-        df.to_parquet(f.name, index=False)
-        Path(f.name).replace(path)
+    _atomic_write(path, lambda temporary: df.to_parquet(temporary, index=False))
 
 
 def run_extract(
@@ -231,20 +242,13 @@ def run_extract(
                     result[f].segment_id = sid
                     if not s.usable or result[f].H is None:
                         result[f] = FrameMapping(None, float("inf"), False, sid)
-            with tempfile.NamedTemporaryFile(dir=cache, suffix=".npz") as file:
-                np.savez(
-                    file.name,
-                    H=np.array(
-                        [
-                            m.H if m.H is not None else np.full((3, 3), np.nan)
-                            for m in result
-                        ]
-                    ).reshape(-1, 3, 3),
-                    error=np.array([m.error_m for m in result]),
-                    usable=np.array([m.usable for m in result]),
-                    sid=np.array([m.segment_id for m in result]),
-                )
-                Path(file.name).replace(map_path)
+            arrays = {
+                "H": np.array([m.H if m.H is not None else np.full((3, 3), np.nan) for m in result]).reshape(-1, 3, 3),
+                "error": np.array([m.error_m for m in result]),
+                "usable": np.array([m.usable for m in result]),
+                "sid": np.array([m.segment_id for m in result]),
+            }
+            _atomic_write(map_path, lambda temporary: np.savez(temporary, **arrays))
             return result
 
         mappings = stage("pitch mapping", mapping)
