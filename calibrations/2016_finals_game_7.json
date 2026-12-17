@@ -1,4 +1,12 @@
 {
+  "espn_event": "400878160",
+  "attacks_left_first": "home",
+  "uniforms": {
+    "home": ["#B08E98", "#C49DA7"],
+    "away": ["#443027", "#443027"],
+    "referee": ["#93787A", "#2F2020"]
+  },
+  "colours": {"home": "#FDB927", "away": "#C8385A"},
   "n_frames": 193419,
   "lens_k": 0.042,
   "graphics": [[260, 555, 1015, 665], [1135, 600, 1215, 675]],

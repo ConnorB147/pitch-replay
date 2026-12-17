@@ -7,7 +7,7 @@ from pitch_replay.court_model import court_lines, landmarks
 from pitch_replay.extract.court_mapping import (
     CourtMapper,
     is_wide_view,
-    load_court_calibration,
+    load_calibration,
     snap_to_lines,
     to_image,
 )
@@ -99,14 +99,16 @@ def broadcast(tmp_path):
     table = landmarks()
     clicked = {"0": {n: to_image(views[0], [table[n]])[0][0].tolist() for n in CLICKS}}
     calibration = {"n_frames": 4, "lens_k": 0, "graphics": [], "clicked": clicked, "derived": [1],
-                   "clock": {"period_box": [0, 0, 1, 1], "time_box": [0, 0, 1, 1], "samples": {}}}
+                   "clock": {"period_box": [0, 0, 1, 1], "time_box": [0, 0, 1, 1], "samples": {}},
+                   "uniforms": {role: ["#FFFFFF", "#000000"] for role in ("home", "away", "referee")},
+                   "colours": {"home": "#FFFFFF", "away": "#000000"}, "espn_event": "1", "attacks_left_first": "home"}
     return path, views, calibration
 
 
 def load(tmp_path, data):
     path = tmp_path / "calibration.json"
     path.write_text(json.dumps(data))
-    return load_court_calibration(path)
+    return load_calibration(path)
 
 
 def test_mapper_locates_an_unclicked_view_and_rejects_a_close_up(broadcast, tmp_path):

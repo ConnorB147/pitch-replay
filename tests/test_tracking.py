@@ -1,216 +1,71 @@
-from pathlib import Path
+from dataclasses import replace
 
-import json
-
+import numpy as np
 import pandas as pd
 import pytest
 
 from pitch_replay.tracking import (
-    Clip,
-    FRAME_COLUMNS,
-    MatchMeta,
-    Segment,
-    TeamMeta,
-    TrackingFormatError,
-    load_clip,
-    save_clip,
-    validate_frames,
+    FRAME_COLUMNS, Clip, ClipMeta, Event, PlayerName, TeamMeta, TrackingFormatError, clip_folders, load_clip, save_clip,
 )
 
-
-def meta(n_frames=10, segments=None):
-    return MatchMeta(
-        25.0,
-        TeamMeta("Home", "#E63946"),
-        TeamMeta("Away", "#2A6FDB"),
-        "test",
-        n_frames,
-        segments or [],
-    )
+FLOOR = [-47.0, -25.0, 47.0, -25.0, 47.0, 25.0, -47.0, 25.0]
 
 
-def rows(data=None):
-    return pd.DataFrame(
-        data
-        if data is not None
-        else [
-            (1, 0.04, 2, "away", 1, 2, True, 1),
-            (0, 0, 1, "home", 0, 0, True, 1),
-        ],
-        columns=FRAME_COLUMNS,
-    )
+def meta(**changes):
+    made = ClipMeta(25.0, TeamMeta("HOM", "#E63946"), TeamMeta("AWY", "#2A6FDB"), "test", 1, 1, "home", "right",
+                    [Event(0, "", 0, 0)])
+    return replace(made, **changes)
+
+
+def rows(*data):
+    """(frame, track_id, role, x, y) with an optional observed."""
+    full = [(*r[:5], r[5] if len(r) > 5 else True, 1.0) for r in data]
+    return pd.DataFrame(full, columns=list(FRAME_COLUMNS))
+
+
+def timeline(n, polygon=FLOOR):
+    return pd.DataFrame({"frame": range(n), "video_frame": range(100, 100 + n), "clock_s": 700 - np.arange(n) / 25,
+                         "polygon": [polygon] * n, "court_to_image": [None] * n})
+
+
+def clip(*data, n=10, polygon=FLOOR, **changes):
+    return Clip(meta(**changes), rows(*data), timeline(n, polygon))
 
 
 def test_round_trip(tmp_path):
-    clip = Clip(meta(), rows())
-    save_clip(clip, tmp_path)
+    saved = clip((1, 2, "away", 1, 2), (0, 1, "home", 0, 0), names={1: PlayerName("30", "Stephen Curry")},
+                 events=[Event(0, "", 0, 0, ("A",), ("B",)), Event(4, "shot", 2, 0)])
+    save_clip(saved, tmp_path)
     loaded = load_clip(tmp_path)
-    assert loaded.meta == clip.meta
-    pd.testing.assert_frame_equal(loaded.frames, clip.frames)
-    assert clip.duration == 0.4
+    assert loaded.meta == saved.meta
+    pd.testing.assert_frame_equal(loaded.frames, saved.frames)
+    np.testing.assert_array_equal(loaded.visible_polygon(3), saved.visible_polygon(3))
+    assert loaded.at(1).track_id.tolist() == [2] and loaded.at(99).empty
+    assert [loaded.event(f).text for f in (0, 3, 4, 9)] == ["", "", "shot", "shot"]
 
 
-def test_empty_clip_round_trip(tmp_path):
-    clip = Clip(meta(), rows([]))
-    save_clip(clip, tmp_path)
-    loaded = load_clip(tmp_path)
-    pd.testing.assert_frame_equal(loaded.frames, clip.frames)
-    assert loaded.at(3).empty
-
-
-def test_missing_column():
+@pytest.mark.parametrize("bad", [
+    rows((0, 1, "goalkeeper", 0, 0)), rows((0, 1, "home", np.nan, 0)), rows((10, 1, "home", 0, 0)),
+    rows((0, 1, "home", 0, 0), (0, 1, "home", 1, 1)), rows((0, 1, "home", 0, 0)).drop(columns="x"),
+])
+def test_bad_rows_are_refused(bad):
     with pytest.raises(TrackingFormatError):
-        validate_frames(rows().drop(columns="t"), meta())
+        Clip(meta(), bad, timeline(10))
 
 
-def test_invalid_role():
-    df = rows()
-    df.loc[0, "role"] = "invalid"
+@pytest.mark.parametrize("change", [
+    {"fps": 0}, {"offence": "ball"}, {"attacks": "up"}, {"format_version": 1}, {"events": []},
+    {"events": [Event(3, "", 0, 0)]}, {"home": TeamMeta("HOM", "red")},
+])
+def test_bad_details_are_refused(change):
     with pytest.raises(TrackingFormatError):
-        validate_frames(df, meta())
+        clip(**change)
 
 
-@pytest.mark.parametrize("column", ["x", "y"])
-def test_nan_coordinates(column):
-    df = rows()
-    df[column] = float("nan")
-    with pytest.raises(TrackingFormatError):
-        validate_frames(df, meta())
-
-
-def test_duplicate_frame_track():
-    with pytest.raises(TrackingFormatError):
-        validate_frames(pd.concat([rows(), rows()]), meta())
-
-
-@pytest.mark.parametrize("frame", [-1, 10])
-def test_frame_out_of_range(frame):
-    df = rows()
-    df.loc[0, "frame"] = frame
-    with pytest.raises(TrackingFormatError):
-        validate_frames(df, meta())
-
-
-def test_unsupported_version_on_load(tmp_path):
-    save_clip(Clip(meta(), rows()), tmp_path)
-    path = tmp_path / "match.json"
-    data = json.loads(path.read_text())
-    data["format_version"] = 999
-    path.write_text(json.dumps(data))
-    with pytest.raises(TrackingFormatError, match="version"):
-        load_clip(tmp_path)
-
-
-def test_usable_default_true_with_no_segments():
-    assert Clip(meta(), rows()).usable(3)
-
-
-def test_usable_false_inside_unusable_segment():
-    clip = Clip(meta(segments=[Segment(2, 4, False)]), rows())
-    assert not clip.usable(2)
-    assert not clip.usable(4)
-    assert clip.usable(5)
-
-
-def test_at_returns_only_that_frame():
-    clip = Clip(meta(), rows())
-    assert clip.at(0).track_id.tolist() == [1]
-    assert clip.at(1).track_id.tolist() == [2]
-    assert clip.at(9).empty
-    assert list(clip.frames.dtypes.astype(str)) == list(FRAME_COLUMNS.values())
-
-
-@pytest.mark.parametrize("value", ["False", "True", float("nan"), None, 2])
-def test_observed_rejects_ambiguous_values(value):
-    df = rows().astype({"observed": "object"})
-    df.loc[0, "observed"] = value
-    with pytest.raises(TrackingFormatError, match="observed"):
-        validate_frames(df, meta())
-
-
-@pytest.mark.parametrize("column", ["frame", "track_id"])
-@pytest.mark.parametrize("value", [0.9, 2**32, -(2**31) - 1, float("nan")])
-def test_identifiers_reject_fractional_null_and_overflow(column, value):
-    df = rows().astype({column: "object"})
-    df.loc[0, column] = value
-    with pytest.raises(TrackingFormatError, match=column):
-        validate_frames(df, meta())
-
-
-@pytest.mark.parametrize("column", ["frame", "track_id"])
-def test_int64_overflow_must_not_wrap_to_zero(column):
-    df = rows()
-    df[column] = pd.Series([2**32, 1], dtype="int64")
-    with pytest.raises(TrackingFormatError):
-        validate_frames(df, meta())
-
-
-@pytest.mark.parametrize(
-    "segment",
-    [
-        Segment(-1, 2, False),
-        Segment(4, 3, True),
-        Segment(0, 10, False),
-        Segment(10, 10, True),
-    ],
-)
-def test_invalid_segment_bounds_rejected(segment):
-    with pytest.raises(TrackingFormatError, match="segment"):
-        Clip(meta(segments=[segment]), rows([]))
-
-
-def test_zero_frame_clip_rejects_segments():
-    with pytest.raises(TrackingFormatError, match="segment"):
-        Clip(meta(0, [Segment(0, 0, True)]), rows([]))
-
-
-@pytest.mark.parametrize("role", ["home", "away"])
-@pytest.mark.parametrize(
-    "colour", ["red", "#fff", "#GG0000", "123456", "#123456\n", None]
-)
-def test_invalid_team_colour_rejected(role, colour):
-    m = meta()
-    setattr(m, role, TeamMeta(role.title(), colour))
-    with pytest.raises(TrackingFormatError, match="colour"):
-        Clip(m, rows([]))
-
-
-def test_clip_equality_uses_identity():
-    a, b = Clip(meta(), rows()), Clip(meta(), rows())
-    assert a == a
-    assert not (a == b)
-
-
-def test_cache_dir_override_and_default_are_independent_of_cwd(tmp_path, monkeypatch):
-    from pitch_replay import tracking
-
-    monkeypatch.delenv("PITCH_REPLAY_CACHE", raising=False)
-    before = tracking.cache_dir()
-    monkeypatch.chdir(tmp_path)
-    assert tracking.cache_dir() == before
-    assert before.is_absolute() and before.is_relative_to(Path.home())
-    monkeypatch.setenv("PITCH_REPLAY_CACHE", str(tmp_path / "chosen"))
-    assert tracking.cache_dir() == tmp_path / "chosen"
-
-
-@pytest.mark.parametrize(
-    "start,end,expected",
-    [(0, None, (0, 10)), (0.041, 0.121, (2, 4)), (0, 20, (0, 10)), (5, None, (10, 10))],
-)
-def test_shared_frame_range(start, end, expected):
-    from pitch_replay import tracking
-
-    assert tracking.frame_range(10, 25, start, end) == expected
-
-
-def test_shared_default_team_colours(monkeypatch):
-    from pitch_replay import tracking
-    from pitch_replay.synthetic import synthetic_clip
-    from pitch_replay.importers import clip_from_kloppy
-    from test_importers import tiny_dataset
-
-    monkeypatch.setitem(tracking.DEFAULT_TEAM_COLOURS, "home", "#112233")
-    monkeypatch.setitem(tracking.DEFAULT_TEAM_COLOURS, "away", "#445566")
-    for c in (synthetic_clip(0.1), clip_from_kloppy(tiny_dataset())):
-        for role in ("home", "away"):
-            assert getattr(c.meta, role).colour == tracking.DEFAULT_TEAM_COLOURS[role]
+def test_game_folder_lists_its_possessions_in_order(tmp_path):
+    for name in ("002_b", "001_a"):
+        save_clip(clip(), tmp_path / name)
+    assert [f.name for f in clip_folders(tmp_path)] == ["001_a", "002_b"]
+    assert clip_folders(tmp_path / "001_a") == [tmp_path / "001_a"]
+    with pytest.raises(TrackingFormatError, match="no possessions"):
+        clip_folders(tmp_path / "001_a" / "nothing")

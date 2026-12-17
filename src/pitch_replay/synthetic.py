@@ -1,58 +1,50 @@
-"""Small deterministic offline demonstration with intentional visibility gaps."""
+"""A small made-up possession, for the demo and the tests. No video or download needed."""
 
 import numpy as np
 import pandas as pd
 
-from .tracking import DEFAULT_TEAM_COLOURS, Clip, FRAME_COLUMNS, MatchMeta, TeamMeta
+from .tracking import Clip, ClipMeta, Event, PlayerName, TeamMeta
+
+# Half-court spots, attacking the right-hand basket: five on offence, then their defenders.
+OFFENCE = [(22, 0), (28, -17), (28, 17), (40, -21), (36, 6)]
 
 
-def synthetic_clip(seconds: float = 10.0, fps: float = 25.0, seed: int = 0) -> Clip:
-    if seconds < 0 or not np.isfinite(seconds) or fps <= 0 or not np.isfinite(fps):
-        raise ValueError("seconds must be nonnegative and fps positive")
+def synthetic_clip(seconds: float = 8.0, fps: float = 30.0, seed: int = 0) -> Clip:
+    """Five attackers drifting around a half-court set, five defenders between them and the basket, a referee."""
     n = round(seconds * fps)
     rng = np.random.default_rng(seed)
-    phase = rng.uniform(0, 2 * np.pi, 23)
-    bases = []
-    for team in range(2):
-        bases.extend(
-            [
-                (
-                    sign * (42 if i == 0 else 28 - (i - 1) // 4 * 12),
-                    0 if i == 0 else ((i - 1) % 4 - 1.5) * 15,
-                )
-                for i in range(11)
-                for sign in [-1 if team == 0 else 1]
-            ]
-        )
-    bases.append((0, -6))
-    elapsed = np.zeros(23)
+    phase = rng.uniform(0, 2 * np.pi, (11, 2))
+    t = np.arange(n) / fps
     rows = []
-    for frame in range(n):
-        positions = []
-        for i, (bx, by) in enumerate(bases):
-            observed = not (i in (3, 15) and n // 3 <= frame < n // 2)
-            if observed and frame:
-                elapsed[i] += 1 / fps
-            angle = elapsed[i] * 0.35 + phase[i]
-            x, y = bx + 3 * np.sin(angle), by + 2 * np.cos(angle)
-            positions.append((x, y))
-            role = "home" if i < 11 else "away" if i < 22 else "referee"
-            rows.append(
-                (frame, frame / fps, i + 1, role, x, y, observed, float(observed))
-            )
-        # Script ownership transfers, including same-team passes and turnovers.
-        # These holders stay observed throughout the intentional visibility gaps.
-        holders = (5, 6, 9, 16, 17, 20)
-        holder = holders[int(frame / fps / 1.2) % len(holders)]
-        x, y = positions[holder]
-        rows.append((frame, frame / fps, 24, "ball", x + 0.6, y, True, 1.0))
-    meta = MatchMeta(
-        fps,
-        TeamMeta("Home", DEFAULT_TEAM_COLOURS["home"]),
-        TeamMeta("Away", DEFAULT_TEAM_COLOURS["away"]),
-        f"Synthetic demonstration (seed {seed})",
-        n,
-        [],
-        home_attacks="right",
+    for i in range(11):
+        if i < 5:
+            base, role = np.array(OFFENCE[i], float), "away"
+        elif i < 10:
+            base, role = np.array(OFFENCE[i - 5], float) * 0.75 + np.array([41.75, 0]) * 0.25, "home"
+        else:
+            base, role = np.array([12.0, 20.0]), "referee"
+        x = base[0] + 2.5 * np.sin(1.1 * t + phase[i, 0])
+        y = base[1] + 2.5 * np.cos(0.9 * t + phase[i, 1])
+        # One attacker is hidden for a while in the middle.
+        hidden = (i == 3) & (t > seconds / 3) & (t < seconds / 2)
+        rows.append(pd.DataFrame({
+            "frame": np.arange(n), "track_id": i + 1, "role": role, "x": x, "y": y, "observed": ~hidden,
+            "confidence": np.where(hidden, 0.0, 1.0),
+        }))
+    holder = rows[0]
+    rows.append(holder.assign(track_id=0, role="ball", x=holder.x + 1.3))
+    home_five = ("Home One", "Home Two", "Home Three", "Home Four", "Home Five")
+    away_five = ("Away One", "Away Two", "Away Three", "Away Four", "Away Five")
+    events = [Event(0, "", 10, 8, home_five, away_five)]
+    if n > 1:
+        events.append(Event(n - 1, "Away One makes 24-foot three point jumper", 10, 11, home_five, away_five))
+    meta = ClipMeta(
+        fps, TeamMeta("HOM", "#2A6FDB"), TeamMeta("AWY", "#E63946"), f"made-up possession (seed {seed})", 1, 1,
+        "away", "right", events, {1: PlayerName("1", "Away One")},
     )
-    return Clip(meta, pd.DataFrame(rows, columns=FRAME_COLUMNS))
+    floor = [-47.0, -25.0, 47.0, -25.0, 47.0, 25.0, -47.0, 25.0]
+    timeline = pd.DataFrame({
+        "frame": np.arange(n), "video_frame": np.arange(n), "clock_s": 700 - t, "polygon": [floor] * n,
+        "court_to_image": [None] * n,
+    })
+    return Clip(meta, pd.concat(rows), timeline)

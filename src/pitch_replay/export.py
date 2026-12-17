@@ -2,10 +2,6 @@
 
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import replace
-
-import numpy as np
-import pandas as pd
 import os
 from pathlib import Path
 import subprocess
@@ -32,16 +28,11 @@ def render_video(
     side_by_side: bool = False,
     video: Path | None = None,
 ) -> Path:
-    opts = (
-        opts
-        if opts is not None
-        else (
-            RenderOptions(width=3840, height=1080) if side_by_side else RenderOptions()
-        )
-    )
-    if opts.width <= 0 or opts.height <= 0 or opts.width % 2 or opts.height % 2:
-        raise ValueError("video dimensions must be positive and even")
-    first, stop = frame_range(clip.meta.n_frames, clip.meta.fps, start_s, end_s)
+    """Save a possession as an MP4, with the broadcast picture on the left if side_by_side."""
+    opts = opts if opts is not None else RenderOptions(width=3840 if side_by_side else 1920)
+    if opts.width % 2 or opts.height % 2:
+        raise ValueError("video dimensions must be even")
+    first, stop = frame_range(clip.n_frames, clip.meta.fps, start_s, end_s)
     total = stop - first
     if total <= 0:
         raise ValueError("nothing to render")
@@ -49,18 +40,7 @@ def render_video(
     renderer = Renderer(clip)
     source_path = video if video is not None else clip.meta.source_video
     if side_by_side and (source_path is None or not Path(source_path).is_file()):
-        raise ValueError(
-            "side-by-side render requires an existing source video; use --video PATH"
-        )
-    boxes = pd.DataFrame(columns=["frame", "track_id", "x1", "y1", "x2", "y2"])
-    if (
-        side_by_side
-        and clip._folder is not None
-        and (clip._folder / "boxes.parquet").exists()
-    ):
-        boxes = pd.read_parquet(clip._folder / "boxes.parquet")
-    by_frame = {int(f): g for f, g in boxes.groupby("frame")}
-    roles = clip.frames.drop_duplicates("track_id").set_index("track_id").role.to_dict()
+        raise ValueError("side-by-side render requires an existing source video; use --video PATH")
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(
@@ -102,67 +82,18 @@ def render_video(
     process = None
     resources = ExitStack()
     try:
-        reader = None
+        pictures = (renderer.frame_image(frame, opts) for frame in range(first, stop))
         if side_by_side:
             from .extract import require_extract
 
             require_extract()
+            from .extract.annotate import side_by_side_frames
             from .extract.video import VideoReader
-            from .extract.annotate import annotate_frame
-            import cv2
 
-            reader = resources.enter_context(
-                VideoReader(Path(source_path), clip.meta.video_start_s)
-            )
-            if (
-                not np.isclose(reader.info.fps, clip.meta.fps, rtol=0.001)
-                or reader.info.n_frames < stop
-            ):
-                raise ValueError(
-                    "source video frame rate or duration does not match tracking clip"
-                )
-            left_width = opts.width // 2
-            replay_opts = replace(opts, width=opts.width - left_width, compact_hud=True)
-
-        def image_for_frame(frame):
-            if reader is None:
-                return renderer.frame_image(frame, opts)
-            source = reader.read(frame)
-            scale = min(left_width / source.shape[1], opts.height / source.shape[0])
-            w, h = (
-                max(1, round(source.shape[1] * scale)),
-                max(1, round(source.shape[0] * scale)),
-            )
-            scaled_boxes = by_frame.get(frame, boxes.iloc[:0]).copy()
-            scaled_boxes[["x1", "x2"]] *= w / source.shape[1]
-            scaled_boxes[["y1", "y2"]] *= h / source.shape[0]
-            resized = cv2.resize(source, (w, h), interpolation=cv2.INTER_AREA)
-            if opts.label_mode == "speed":
-                speeds = {
-                    int(t): renderer._smooth.get((frame, int(t)), float("nan"))
-                    for t in scaled_boxes.track_id
-                }
-                annotated = annotate_frame(
-                    resized,
-                    scaled_boxes,
-                    roles,
-                    renderer.colours,
-                    opts.labels,
-                    speeds=speeds,
-                )
-            else:
-                annotated = annotate_frame(
-                    resized,
-                    scaled_boxes,
-                    roles,
-                    renderer.colours,
-                    opts.label_mode == "id",
-                )
-            canvas = np.zeros((opts.height, opts.width, 3), np.uint8)
-            x, y = (left_width - w) // 2, (opts.height - h) // 2
-            canvas[y : y + h, x : x + w] = annotated
-            canvas[:, left_width:] = renderer.frame_image(frame, replay_opts)
-            return canvas
+            reader = resources.enter_context(VideoReader(Path(source_path), lens_k=clip.meta.lens_k))
+            if reader.info.n_frames <= clip.timeline.video_frame.iloc[stop - 1]:
+                raise ValueError("source video is shorter than the one this possession came from")
+            pictures = side_by_side_frames(clip, renderer, reader, range(first, stop), opts)
 
         # A file avoids pipe-buffer deadlocks even if the encoder is very noisy.
         with tempfile.TemporaryFile() as errors:
@@ -170,8 +101,8 @@ def render_video(
                 command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors
             )
             try:
-                for i, frame in enumerate(range(first, stop), 1):
-                    process.stdin.write(image_for_frame(frame).tobytes())
+                for i, picture in enumerate(pictures, 1):
+                    process.stdin.write(picture.tobytes())
                     if progress is not None:
                         progress(i, total)
                 process.stdin.close()

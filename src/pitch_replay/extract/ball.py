@@ -1,119 +1,75 @@
-"""Maximum-confidence speed-constrained ball path, separately per usable span."""
+"""Work out who has the ball, and draw it only then.
+
+A ball in the air is nowhere in particular on the floor, and the detector often mistakes heads and logos for it.
+So the ball is placed at a player's feet when it is seen on that player for long enough, and left out otherwise.
+"""
 
 import numpy as np
 import pandas as pd
-from .homography import project
-from .calibration import FrameMapping
 
-BALL_COLUMNS = ["frame", "x", "y", "observed", "confidence"]
+from .court_mapping import to_image
+from .observe import PLAYER_HEIGHT
+
+BALL_FT = (0.6, 1.2)  # width of its box; a ball is 0.8 ft across. Most mistaken sightings are smaller
+MOST_OBLONG = 1.3  # longer side of the box over the shorter one
+WINDOW_S = 0.5  # sightings this close together are added up
+STEADY_S = 0.3  # shortest spell with the ball worth showing
+SWITCH_GAIN = 1.5  # another player needs this many times the holder's sightings to take over
 
 
-def select_ball(
-    dets: pd.DataFrame,
-    mappings: list[FrameMapping],
-    fps: float,
-    max_speed: float = 40.0,
-    bridge_s: float = 0.4,
-) -> pd.DataFrame:
-    # Dataframe metadata preserves the published call signature while allowing
-    # producers to carry their configured regulation-pitch bounds.
-    length = float(dets.attrs.get("pitch_length", 105.0))
-    width = float(dets.attrs.get("pitch_width", 68.0))
-    candidates = dets.loc[dets.cls.eq("ball")]
-    by_frame = {int(f): g for f, g in candidates.groupby("frame")}
-    rows, spans, current, previous_sid = [], [], [], None
-    for f, m in enumerate(mappings):
-        if not m.usable or m.H is None or (current and m.segment_id != previous_sid):
-            if current:
-                spans.append(current)
-                current = []
-        if m.usable and m.H is not None:
-            current.append(f)
-        previous_sid = m.segment_id
-    if current:
-        spans.append(current)
-    for span in spans:
-        points = []
-        for f in span:
-            g = by_frame.get(f)
-            if g is None:
-                continue
-            xy = np.column_stack(((g.x1 + g.x2) / 2, (g.y1 + g.y2) / 2))
-            pitch = project(mappings[f].H, xy)
-            for (x, y), conf in zip(pitch, g.confidence):
-                if (
-                    np.isfinite([x, y]).all()
-                    and abs(x) <= length / 2 + 2
-                    and abs(y) <= width / 2 + 2
-                ):
-                    points.append((f, x, y, float(conf)))
-        if not points:
+def _on_players(balls, players, mappings):
+    """(frame, track_id, confidence) for every sighting of something ball-shaped on a player's body."""
+    rows = []
+    shape = (balls.x2 - balls.x1) / (balls.y2 - balls.y1)
+    balls = balls[shape.between(1 / MOST_OBLONG, MOST_OBLONG)]
+    by_frame = dict(tuple(players.groupby("frame")))
+    for frame, seen in balls.groupby("frame"):
+        near = by_frame.get(frame)
+        if near is None:
             continue
-        arr = np.array(points)
-        spots = np.array([[-length / 2 + 11, 0], [0, 0], [length / 2 - 11, 0]])
-        stationary = np.zeros(len(arr), bool)
-        for i, p in enumerate(arr):
-            dt = np.abs(arr[:, 0] - p[0]) / fps
-            dist = np.linalg.norm(arr[:, 1:3] - p[1:3], axis=1)
-            support = arr[(dt <= 0.6) & (dist <= 0.6), 0]
-            # Detect a long spatially stationary run, allowing projection jitter.
-            # Per-edge speed alone mistakes jitter for a moving real ball.
-            stationary[i] = (
-                len(np.unique(support)) >= max(3, round(0.5 * fps))
-                and np.ptp(support) / fps >= 0.8
-            )
-        keep = np.ones(len(arr), bool)
-        for i, p in enumerate(arr):
-            if np.linalg.norm(spots - p[1:3], axis=1).min() > 1.0:
-                continue
-            dt = np.abs(arr[:, 0] - p[0]) / fps
-            dist = np.linalg.norm(arr[:, 1:3] - p[1:3], axis=1)
-            # Nearby temporal support must actually move; persistent paint
-            # detections alone cannot validate a candidate on a pitch spot.
-            moving = (
-                (dt > 0) & (dt <= bridge_s) & (dist > 0.35) & (dist <= max_speed * dt)
-            )
-            keep[i] = moving.any() and not stationary[i]
-        stationary = stationary[keep]
-        points = [p for p, k in zip(points, keep) if k]
-        if not points:
-            continue
-        arr = np.array(points)
-        weight = arr[:, 3] * np.where(stationary, 0.05, 1.0)
-        score, prev = weight.copy(), np.full(len(arr), -1, dtype=int)
-        for i in range(1, len(arr)):
-            dt = (arr[i, 0] - arr[:i, 0]) / fps
-            dist = np.linalg.norm(arr[i, 1:3] - arr[:i, 1:3], axis=1)
-            valid = (dt > 0) & (dist <= max_speed * dt)
-            if valid.any():
-                choices = np.flatnonzero(valid)
-                # Stationary continuations earn little confidence, regardless
-                # of how many consecutive frames the detector sees the mark.
-                reward = np.where(
-                    dist[choices] / dt[choices] < 0.5, weight[i] * 0.05, weight[i]
-                )
-                totals = score[choices] + reward
-                best = int(np.argmax(totals))
-                j = choices[best]
-                if totals[best] > score[i]:
-                    score[i] = totals[best]
-                    prev[i] = j
-        path, idx = [], int(np.argmax(score))
-        while idx >= 0:
-            path.append(points[idx])
-            idx = prev[idx]
-        path.reverse()
-        for i, (f, x, y, c) in enumerate(path):
-            if i:
-                pf, px, py, _ = path[i - 1]
-                if 1 < f - pf and (f - pf) / fps <= bridge_s + 1e-8:
-                    for gap in range(pf + 1, f):
-                        t = (gap - pf) / (f - pf)
-                        rows.append(
-                            (gap, (1 - t) * px + t * x, (1 - t) * py + t * y, True, 0.5)
-                        )
-            rows.append((f, x, y, True, c))
-    result = pd.DataFrame(rows, columns=BALL_COLUMNS)
-    result["frame"] = result.frame.astype("int64")
-    result["observed"] = result.observed.astype(bool)
-    return result.sort_values("frame").reset_index(drop=True)
+        points = near[["x", "y"]].to_numpy(float)
+        feet = to_image(mappings[frame], points)[0]
+        foot = np.linalg.norm(to_image(mappings[frame], points + [1, 0])[0] - feet, axis=1)  # pixels in one foot
+        for ball in seen.itertuples():
+            across = np.abs((ball.x1 + ball.x2) / 2 - feet[:, 0]) / foot
+            up = (feet[:, 1] - (ball.y1 + ball.y2) / 2) / foot
+            # Within reach: arms out to the side, and from the floor to just overhead.
+            reach = np.where((up > -0.5) & (up < PLAYER_HEIGHT * 1.15), across, np.inf)
+            i = reach.argmin()
+            if reach[i] < 3 and BALL_FT[0] <= (ball.x2 - ball.x1) / foot[i] <= BALL_FT[1]:
+                rows.append((frame, int(near.track_id.iloc[i]), ball.confidence))
+    return pd.DataFrame(rows, columns=["frame", "track_id", "confidence"])
+
+
+def find_holder(
+    boxes: pd.DataFrame, players: pd.DataFrame, mappings: dict[int, np.ndarray],
+    graphics: list[tuple[int, int, int, int]], fps: float, confidence: float,
+) -> pd.Series:
+    """frame -> track_id of the player holding the ball, only for frames where that is clear.
+
+    confidence is the average needed over half a second, counting frames without a sighting as 0. Raising it
+    shows the ball less often but more reliably.
+    """
+    balls = boxes[boxes.cls.eq("ball")]
+    middle_x, middle_y = (balls.x1 + balls.x2) / 2, (balls.y1 + balls.y2) / 2
+    for left, top, right, bottom in graphics:  # the Warriors' logo on the score graphic looks like a ball
+        balls = balls[~(middle_x.between(left, right) & middle_y.between(top, bottom)).loc[balls.index]]
+    sightings = _on_players(balls, players[players.role.isin(["home", "away"])], mappings)
+    if sightings.empty:
+        return pd.Series(dtype=int)
+    table = sightings.pivot_table(index="frame", columns="track_id", values="confidence", aggfunc="max", fill_value=0)
+    table = table.reindex(range(table.index.min(), table.index.max() + 1), fill_value=0)
+    window = round(WINDOW_S * fps) | 1
+    average = table.rolling(window, center=True, min_periods=1).sum() / window
+    present = players.pivot_table(index="frame", columns="track_id", values="x", aggfunc="size")
+    average = average.where(present.reindex(index=average.index, columns=average.columns).notna(), 0)
+    values, names = average.to_numpy(), average.columns.to_numpy()
+    holder, current = np.full(len(values), -1), -1
+    for i, row in enumerate(values):
+        best = int(row.argmax())
+        if current < 0 or row[current] < confidence or row[best] > SWITCH_GAIN * row[current]:
+            current = best if row[best] >= confidence else -1
+        holder[i] = current
+    spell = np.cumsum(np.r_[0, np.diff(holder) != 0])
+    clear = (holder >= 0) & (np.bincount(spell)[spell] >= STEADY_S * fps)
+    return pd.Series(names[holder[clear]], index=average.index[clear])

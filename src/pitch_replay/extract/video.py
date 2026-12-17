@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 import cv2
 import numpy as np
 from ..tracking import frame_range
@@ -82,6 +82,13 @@ class VideoReader:
             raise ValueError(f"Cannot decode video frame {source}: {self.path}")
         self._next = source + 1
         return image if self._maps is None else cv2.remap(image, *self._maps, cv2.INTER_LINEAR)
+
+    def frames(self, wanted: Iterable[int]) -> Iterator[tuple[int, np.ndarray]]:
+        """The wanted frames in order, stepping through short gaps because seeking is slow."""
+        for frame in wanted:
+            while self._next >= 0 and 0 < self.first + frame - self._next < 300 and self._cap.grab():
+                self._next += 1
+            yield frame, self.read(frame)
 
     def __iter__(self) -> Iterator[tuple[int, np.ndarray]]:
         for frame in range(self.info.n_frames):

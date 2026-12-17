@@ -8,8 +8,10 @@ import pytest
 from pitch_replay.export import render_video
 from pitch_replay.renderer import RenderOptions
 from pitch_replay.synthetic import synthetic_clip
-from pitch_replay.tracking import Clip
-from test_tracking import meta, rows
+from test_tracking import clip
+
+
+needs_shell = pytest.mark.skipif(os.name == "nt", reason="uses a shell script as a stand-in for ffmpeg")
 
 
 def opts(**kwargs):
@@ -19,12 +21,12 @@ def opts(**kwargs):
 def test_writes_expected_frame_count(tmp_path):
     out = render_video(synthetic_clip(2), tmp_path / "out.mp4", opts())
     assert out.exists()
-    assert imageio_ffmpeg.count_frames_and_secs(str(out))[0] == 50
+    assert imageio_ffmpeg.count_frames_and_secs(str(out))[0] == 60
 
 
 def test_window_subset(tmp_path):
     out = render_video(synthetic_clip(2), tmp_path / "out.mp4", opts(), 0.4, 1.2)
-    assert imageio_ffmpeg.count_frames_and_secs(str(out))[0] == 20
+    assert imageio_ffmpeg.count_frames_and_secs(str(out))[0] == 24
 
 
 def test_odd_size_raises(tmp_path):
@@ -42,7 +44,7 @@ def test_empty_window_raises(tmp_path):
 
 
 def test_empty_clip_with_frames_renders(tmp_path):
-    out = render_video(Clip(meta(), rows([])), tmp_path / "out.mp4", opts())
+    out = render_video(clip(), tmp_path / "out.mp4", opts())
     assert imageio_ffmpeg.count_frames_and_secs(str(out))[0] == 10
 
 
@@ -54,9 +56,10 @@ def test_progress_called(tmp_path):
         opts(),
         progress=lambda i, n: calls.append((i, n)),
     )
-    assert calls == [(i, 5) for i in range(1, 6)]
+    assert calls == [(i, 6) for i in range(1, 7)]
 
 
+@needs_shell
 def test_ffmpeg_failure_has_stderr_and_no_partial_file(tmp_path, monkeypatch):
     executable = tmp_path / "fake-ffmpeg"
     executable.write_text(
@@ -82,6 +85,7 @@ def test_stock_wheel_dependency_and_no_build_script():
     assert not (root / "scripts/build_ffmpeg.py").exists()
 
 
+@needs_shell
 def test_ffmpeg_override_uses_x264_without_licence_probe(tmp_path, monkeypatch):
     # An arbitrary executable is accepted: only encoding should be attempted.
     executable = tmp_path / "ffmpeg-override"

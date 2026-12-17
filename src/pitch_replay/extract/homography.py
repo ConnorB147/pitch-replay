@@ -138,7 +138,7 @@ def fit_homography(image_pts, pitch_pts, ransac_px: float = 6.0) -> HomographyFi
 
 
 def visible_polygon(
-    H_image_to_pitch, image_width, image_height, pitch_length=105.0, pitch_width=68.0
+    H_image_to_pitch, image_width, image_height, pitch_length, pitch_width
 ):
     """Clip the pitch in homogeneous coordinates, including cameras with a horizon."""
     try:

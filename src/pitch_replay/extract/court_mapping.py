@@ -25,33 +25,40 @@ FOLLOW_FRAMES = 15  # frames to follow the camera before matching a reference ag
 
 
 @dataclass(frozen=True)
-class CourtCalibration:
+class GameCalibration:
     n_frames: int  # of the video the frame numbers refer to
     lens_k: float  # lens curvature, see VideoReader
     graphics: list[tuple[int, int, int, int]]  # score graphic, network logo: (left, top, right, bottom) to ignore
     clicked: dict[int, dict[str, tuple[float, float]]]  # frame -> landmark -> source pixel
     derived: list[int]  # frames worked out from earlier references, in this order
     clock: ClockSettings
+    uniforms: dict[str, tuple[str, str]]  # "home", "away", "referee" -> jersey and shorts colour in this video
+    colours: dict[str, str]  # "home", "away" -> colour to draw the team in
+    espn_event: str  # ESPN's id for the game
+    attacks_left_first: str  # team shooting at the left-hand basket in the first half, "home" or "away"
 
 
-def load_court_calibration(path: Path) -> CourtCalibration:
-    """Read a calibration file, rejecting unknown landmarks."""
+def load_calibration(path: Path) -> GameCalibration:
+    """Read a game's calibration file, rejecting unknown landmarks."""
     try:
         data = json.loads(Path(path).read_text())
         clicked = {int(f): {n: tuple(map(float, p)) for n, p in pts.items()} for f, pts in data["clicked"].items()}
-        calibration = CourtCalibration(
+        calibration = GameCalibration(
             int(data["n_frames"]), float(data["lens_k"]), [tuple(map(int, box)) for box in data["graphics"]], clicked,
             [int(f) for f in data["derived"]],
             ClockSettings(
                 tuple(map(int, data["clock"]["period_box"])), tuple(map(int, data["clock"]["time_box"])),
                 {int(f): str(shown) for f, shown in data["clock"]["samples"].items()},
             ),
+            {role: tuple(data["uniforms"][role]) for role in ("home", "away", "referee")},
+            {side: str(data["colours"][side]) for side in ("home", "away")},
+            str(int(data["espn_event"])), {"home": "home", "away": "away"}[data["attacks_left_first"]],
         )
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise CalibrationError(f"Invalid court calibration {path}: {exc!r}") from exc
+        raise CalibrationError(f"Invalid calibration {path}: {exc!r}") from exc
     unknown = {name for points in clicked.values() for name in points} - landmarks().keys()
     if unknown or not clicked:
-        raise CalibrationError(f"Invalid court calibration {path}: unknown landmarks {sorted(unknown)}")
+        raise CalibrationError(f"Invalid calibration {path}: unknown landmarks {sorted(unknown)}")
     return calibration
 
 
@@ -138,7 +145,7 @@ def is_wide_view(court_to_image, width: int, height: int) -> bool:
 
 
 class CourtMapper:
-    def __init__(self, video: Path, calibration: CourtCalibration):
+    def __init__(self, video: Path, calibration: GameCalibration):
         self.calibration = calibration
         self._sift = cv2.SIFT_create(6000)
         self._references = {}  # frame -> (keypoint pixels, descriptors, court_to_image)
@@ -262,7 +269,7 @@ def draw_court(image: np.ndarray, court_to_image: np.ndarray) -> np.ndarray:
     return image
 
 
-def render_court_check(video: Path, calibration: CourtCalibration, out: Path, start_s: float, end_s: float | None):
+def render_court_check(video: Path, calibration: GameCalibration, out: Path, start_s: float, end_s: float | None):
     """Save the clip with the court drawn over it. Returns (frames matched, frames)."""
     mapper = CourtMapper(video, calibration)
     matched = 0

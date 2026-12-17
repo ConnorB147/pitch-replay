@@ -1,55 +1,36 @@
+import pytest
+
 from pitch_replay.renderer import RenderOptions
 from pitch_replay.synthetic import synthetic_clip
+from pitch_replay.tracking import save_clip
 from pitch_replay.viewer import run_viewer
 
 
-def test_viewer_smoke(monkeypatch):
+@pytest.fixture
+def folders(tmp_path, monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
-    run_viewer(synthetic_clip(1.0), max_frames=5)
+    result = [tmp_path / name for name in ("001", "002")]
+    for seed, folder in enumerate(result):
+        save_clip(synthetic_clip(1, seed=seed), folder)
+    return result
 
 
-def test_keyboard_mouse_and_resize(monkeypatch):
-    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
-    monkeypatch.setenv("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+def test_plays(folders):
+    run_viewer(folders, max_frames=5)
+
+
+def test_every_key_mouse_and_resize(folders, monkeypatch):
     import pygame
 
     opts = RenderOptions(width=640, height=360)
-    events = [
-        pygame.event.Event(pygame.KEYDOWN, key=k)
-        for k in (
-            pygame.K_SPACE,
-            pygame.K_RIGHT,
-            pygame.K_LEFT,
-            pygame.K_UP,
-            pygame.K_DOWN,
-            pygame.K_1,
-            pygame.K_2,
-            pygame.K_3,
-            pygame.K_4,
-            pygame.K_r,
-            pygame.K_l,
-            pygame.K_c,
-            pygame.K_d,
-            pygame.K_t,
-            pygame.K_h,
-            pygame.K_s,
-            pygame.K_i,
-        )
-    ]
-    events += [
-        pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(0, 0)),
-        pygame.event.Event(pygame.VIDEORESIZE, w=800, h=450),
-    ]
+    events = [pygame.event.Event(pygame.KEYDOWN, key=getattr(pygame, f"K_{name}"))
+              for name in "SPACE RIGHT LEFT UP DOWN r l c s t h n p n".split()]
+    events += [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(0, 0)),
+               pygame.event.Event(pygame.VIDEORESIZE, w=800, h=450)]
     monkeypatch.setattr(pygame.event, "get", lambda: events)
-    run_viewer(synthetic_clip(1), opts, max_frames=1)
-    assert (opts.width, opts.height) == (800, 450)
-    assert (
-        opts.labels == "speed"
-        and opts.control
-        and opts.lines
-        and opts.trails
-        and opts.shape
-        and not opts.hud
-    )
-    assert opts.heatmap == "home" and opts.selected_track is None
-    assert not pygame.display.get_init()
+    titles = []
+    monkeypatch.setattr(pygame.display, "set_caption", titles.append)
+    run_viewer(folders, opts, max_frames=1)
+    assert [title[-3:] for title in titles] == ["001", "002", "001", "002"]
+    assert (opts.width, opts.height, opts.labels, opts.heatmap) == (800, 450, "speed", "home")
+    assert opts.control and opts.spacing and opts.trails and not pygame.display.get_init()

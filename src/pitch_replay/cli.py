@@ -1,4 +1,4 @@
-"""Command-line entry point for the viewer half of pitch-replay."""
+"""Command-line entry point."""
 
 import argparse
 import json
@@ -6,15 +6,16 @@ from pathlib import Path
 import re
 import sys
 
-from kloppy.exceptions import KloppyError
-
+from . import stats
+from .espn import get_game
 from .export import render_video
-from .importers import import_open_data
-from .renderer import RenderOptions
-from .stats import summary
+from .renderer import LABELS, RenderOptions
+from .shot_check import NEAR_FT, check_shots
 from .synthetic import synthetic_clip
-from .tracking import load_clip, save_clip
+from .tracking import clip_folders, load_clip, save_clip
 from .viewer import run_viewer
+
+CACHE = Path("build/cache")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -32,226 +33,128 @@ def _size(value):
 
 
 def _parser():
-    parser = _Parser(prog="pitch-replay", description="Replay football tracking data")
+    parser = _Parser(prog="pitch-replay", description="Basketball replays from broadcast video")
     sub = parser.add_subparsers(dest="command", required=True)
-    demo = sub.add_parser("demo", help="download open data, or use the offline demo")
-    demo.add_argument("--offline", action="store_true")
-    demo.add_argument("--no-view", action="store_true")
+    demo = sub.add_parser("demo", help="play a made-up possession")
     demo.add_argument("-o", type=Path, default=Path("build/demo"))
-    importer = sub.add_parser("import", help="import open tracking data")
-    importer.add_argument("provider", choices=("metrica", "skillcorner"))
-    importer.add_argument("--match-id", required=True)
-    importer.add_argument("--start", type=float, default=0.0)
-    importer.add_argument("--end", type=float, default=60.0)
-    importer.add_argument("-o", type=Path, required=True)
-    for command in ("view", "stats", "render"):
-        p = sub.add_parser(command)
-        p.add_argument("folder", type=Path)
-        if command in ("view", "render"):
-            p.add_argument("--control", action="store_true")
-            p.add_argument("--lines", action="store_true")
-            p.add_argument("--labels", choices=("id", "speed", "off"), default="id")
-            p.add_argument(
-                "--no-labels", dest="labels", action="store_const", const="off"
-            )
-        if command == "render":
-            p.add_argument("-o", type=Path, required=True)
-            p.add_argument("--size")
-            p.add_argument("--side-by-side", action="store_true")
-            p.add_argument("--video", type=Path)
-            p.add_argument("--start", type=float, default=0.0)
-            p.add_argument("--end", type=float)
-            p.add_argument("--trails", action="store_true")
-            p.add_argument("--shape", action="store_true")
-            p.add_argument("--heatmap", choices=("home", "away"))
-            p.add_argument("--no-hud", action="store_true")
+    demo.add_argument("--no-view", action="store_true")
 
-    for command in ("calibrate", "extract"):
-        p = sub.add_parser(command)
-        p.add_argument("video", type=Path)
-        p.add_argument("-o", type=Path, required=True)
-        p.add_argument("--start", type=float, default=0.0)
-        p.add_argument("--end", type=float)
-        if command == "calibrate":
-            p.add_argument("--every", type=float, default=4.0)
-        else:
-            group = p.add_mutually_exclusive_group(required=True)
-            group.add_argument("--calibration", type=Path)
-            group.add_argument("--pitch-weights", type=Path)
-            p.add_argument(
-                "--detector", choices=["rfdetr", "ultralytics"], default="rfdetr"
-            )
-            p.add_argument("--detector-weights", type=Path)
-            p.add_argument("--model-size", default="nano")
-            p.add_argument("--resolution", type=int, default=768)
-            p.add_argument(
-                "--device", choices=["auto", "mps", "cuda", "cpu"], default="auto"
-            )
-            p.add_argument("--no-cache", action="store_true")
-            p.add_argument("--home-attacks", choices=["left", "right"])
+    extract = sub.add_parser("extract", help="turn a game video into one folder per possession")
     court = sub.add_parser("court", help="draw the court lines over a clip to check a calibration")
-    court.add_argument("video", type=Path)
-    court.add_argument("--calibration", type=Path, required=True)
-    court.add_argument("-o", type=Path, required=True)
+    for p in (extract, court):
+        p.add_argument("video", type=Path)
+        p.add_argument("--calibration", type=Path, required=True)
+        p.add_argument("-o", type=Path, required=True)
     court.add_argument("--start", type=float, default=0.0)
     court.add_argument("--end", type=float)
+    extract.add_argument("--period", type=int, action="append", default=[], help="repeat for several; default all")
+    extract.add_argument("--until", type=float, default=0.0, metavar="SECONDS",
+                         help="stop each period with this much left on the clock")
+    extract.add_argument("--ball-confidence", type=float, default=0.12,
+                         help="0-1; higher draws the ball less often but more reliably")
+    extract.add_argument("--cache", type=Path, default=CACHE)
+    extract.add_argument("--device", choices=["auto", "mps", "cuda", "cpu"], default="auto")
+
+    check = sub.add_parser("check", help="compare the tracking with ESPN's shot locations")
+    check.add_argument("folder", type=Path)
+    check.add_argument("--calibration", type=Path, required=True)
+    check.add_argument("--cache", type=Path, default=CACHE)
+
+    view = sub.add_parser("view", help="play a possession, or a game folder's possessions")
+    render = sub.add_parser("render", help="save possessions as MP4s")
+    summary = sub.add_parser("stats", help="print distances, speeds and spacing")
+    for p in (view, render, summary):
+        p.add_argument("folder", type=Path)
+    for p in (view, render):
+        p.add_argument("--control", action="store_true", help="colour the floor by the nearest team")
+        p.add_argument("--spacing", action="store_true", help="outline the offence's five players")
+        p.add_argument("--labels", choices=LABELS, default="names")
+    render.add_argument("-o", type=Path, required=True, help="an .mp4, or a folder for a whole game")
+    render.add_argument("--size")
+    render.add_argument("--trails", action="store_true")
+    render.add_argument("--side-by-side", action="store_true", help="show the broadcast picture as well")
+    render.add_argument("--video", type=Path, help="where the video is now, if it has moved")
     return parser
 
 
-def _court_command(args):
-    if not args.video.is_file():
-        raise ValueError(f"Unreadable video: {args.video}")
+def _load_calibration(path):
     from .extract import require_extract
 
     require_extract()
-    from .extract.court_mapping import load_court_calibration, render_court_check
+    from .extract.court_mapping import load_calibration
 
-    calibration = load_court_calibration(args.calibration)
+    return load_calibration(path)
+
+
+def _court(args):
+    calibration = _load_calibration(args.calibration)
+    from .extract.court_mapping import render_court_check
+
     matched, total = render_court_check(args.video, calibration, args.o, args.start, args.end)
     print(f"court found in {matched} of {total} frames; saved {args.o}")
 
 
-def _extract_command(args):
-    if not args.video.is_file():
-        raise ValueError(f"Unreadable video: {args.video}")
-    from .extract import require_extract
+def _extract(args):
+    calibration = _load_calibration(args.calibration)
+    from .extract.pipeline import ExtractSettings, extract
 
-    require_extract()
-    from .extract.video import VideoReader
-
-    # Read the video first so an invalid source has one clear diagnostic.
-    with VideoReader(args.video, args.start, args.end) as reader:
-        if args.command == "calibrate":
-            from .extract.calibrate_ui import _run_calibrate
-
-            _run_calibrate(reader, args.o, args.every)
-            return
-    fps = reader.info.fps
-    from .extract.calibration import load_calibration, KeyframeFlowMapper
-    from .extract.auto_pitch import KeypointModelMapper
-    from .extract.detect import RFDetrDetector, UltralyticsDetector
-    from .extract.pipeline import run_extract, ExtractConfig
-
-    mapper = (
-        KeyframeFlowMapper(load_calibration(args.calibration))
-        if args.calibration
-        else KeypointModelMapper(args.pitch_weights, args.device)
+    settings = ExtractSettings(args.cache, tuple(args.period), args.until, args.ball_confidence, args.device)
+    folders, missed = extract(
+        args.video, calibration, args.o, settings,
+        lambda stage, done, total: print(f"{stage}: {done}/{total}", flush=True),
     )
-    if isinstance(mapper, KeyframeFlowMapper) and not __import__("math").isclose(
-        mapper.calibration.fps, fps, rel_tol=0.001
-    ):
-        raise ValueError(
-            f"calibration fps {mapper.calibration.fps:g} does not match video fps {fps:g}"
-        )
-    if args.detector == "ultralytics":
-        if args.detector_weights is None:
-            raise ValueError("--detector-weights required for ultralytics")
-        detector = UltralyticsDetector(args.detector_weights, args.device)
-    else:
-        detector = RFDetrDetector(
-            args.model_size, args.resolution, args.device, weights=args.detector_weights
-        )
-    cfg = ExtractConfig(
-        args.start,
-        args.end,
-        args.device,
-        detector,
-        mapper,
-        home_attacks=args.home_attacks,
-    )
+    print(f"saved {len(folders)} possessions in {args.o}")
+    for possession in missed:
+        minutes, seconds = divmod(int(possession.start_s), 60)
+        print(f"  not shown by the wide camera: possession {possession.number}, "
+              f"period {possession.period}, from {minutes}:{seconds:02d}")
 
-    def progress(stage, i, n):
-        print(f"{stage}: {i}/{n}", flush=True)
 
-    if args.no_cache:
-        import tempfile
+def _check(args):
+    calibration = _load_calibration(args.calibration)
+    result = check_shots([load_clip(f) for f in clip_folders(args.folder)], get_game(calibration.espn_event, args.cache))
+    for play, feet in result.shots:
+        minutes, seconds = divmod(int(play.clock_s), 60)
+        print(f"{'ok  ' if feet <= NEAR_FT else 'MISS'} {feet:5.1f} ft  period {play.period} {minutes:2d}:{seconds:02d}  {play.text}")
+    print(f"{len(result.shots)} of {result.total} shots were in view")
+    print(f"{result.share:.0%} had a player of the shooting team within {NEAR_FT:.0f} ft of ESPN's spot")
+    print(f"{result.swapped_share:.0%} did when the shots' locations were swapped among themselves")
 
-        with tempfile.TemporaryDirectory(prefix="pitch-replay-") as temp:
-            cfg.cache_dir = Path(temp)
-            run_extract(args.video, args.o, cfg, progress)
-    else:
-        run_extract(args.video, args.o, cfg, progress)
+
+def _render(args):
+    if args.side_by_side:
+        from .extract import require_extract
+
+        require_extract()
+    width, height = _size(args.size or ("3840x1080" if args.side_by_side else "1920x1080"))
+    folders = clip_folders(args.folder)
+    whole_game = folders != [args.folder]
+    for folder in folders:
+        options = RenderOptions(width, height, labels=args.labels, trails=args.trails, spacing=args.spacing,
+                                control=args.control)
+        out = args.o / f"{folder.name}.mp4" if whole_game else args.o
+        render_video(load_clip(folder), out, options, side_by_side=args.side_by_side, video=args.video)
+        print(f"saved {out}", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
+        if args.command in ("extract", "court") and not args.video.is_file():
+            raise ValueError(f"Unreadable video: {args.video}")
         if args.command == "demo":
-            if args.offline:
-                clip = synthetic_clip()
-            else:
-                try:
-                    clip = import_open_data("metrica", 1, end_s=10.0)
-                except Exception as exc:
-                    print(
-                        f"Open data unavailable ({' '.join(str(exc).split())}); using synthetic demo",
-                        file=sys.stderr,
-                    )
-                    clip = synthetic_clip()
-            save_clip(clip, args.o)
+            save_clip(synthetic_clip(), args.o)
             if not args.no_view:
-                run_viewer(clip)
-        elif args.command == "import":
-            save_clip(
-                import_open_data(args.provider, args.match_id, args.start, args.end),
-                args.o,
-            )
-        elif args.command in ("calibrate", "extract"):
-            _extract_command(args)
-        elif args.command == "court":
-            _court_command(args)
+                run_viewer([args.o])
+        elif args.command == "view":
+            options = RenderOptions(1600, 900, labels=args.labels, control=args.control, spacing=args.spacing)
+            run_viewer(clip_folders(args.folder), options)
+        elif args.command == "stats":
+            print(json.dumps([stats.summary(load_clip(f)) for f in clip_folders(args.folder)], indent=2, allow_nan=False))
         else:
-            dimensions = (
-                _size(args.size or ("3840x1080" if args.side_by_side else "1920x1080"))
-                if args.command == "render"
-                else None
-            )
-            clip = load_clip(args.folder)
-            if args.command == "view":
-                run_viewer(
-                    clip,
-                    RenderOptions(
-                        control=args.control, lines=args.lines, labels=args.labels
-                    ),
-                )
-            elif args.command == "stats":
-                result = summary(clip)
-                print(json.dumps(result, indent=2, allow_nan=False))
-                source = result["attack_directions"]["source"]
-                print(
-                    "Attack directions: "
-                    + (
-                        "metadata"
-                        if source == "metadata"
-                        else "inferred"
-                        if source
-                        else "unknown"
-                    ),
-                    file=sys.stderr,
-                )
-            else:
-                opts = RenderOptions(
-                    width=dimensions[0],
-                    height=dimensions[1],
-                    trails=args.trails,
-                    shape=args.shape,
-                    heatmap=args.heatmap,
-                    hud=not args.no_hud,
-                    labels=args.labels,
-                    control=args.control,
-                    lines=args.lines,
-                )
-                render_video(
-                    clip,
-                    args.o,
-                    opts,
-                    args.start,
-                    args.end,
-                    side_by_side=args.side_by_side,
-                    video=args.video,
-                )
+            {"extract": _extract, "court": _court, "check": _check, "render": _render}[args.command](args)
         return 0
-    except (ValueError, OSError, RuntimeError, KloppyError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"pitch-replay: {' '.join(str(exc).split())}", file=sys.stderr)
         return 2
     except SystemExit as exc:

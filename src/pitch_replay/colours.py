@@ -1,10 +1,9 @@
-"""Display-only kit adjustments; the measured kit colours remain in metadata."""
+"""Team colours adjusted so they stand out on the dark court and from each other."""
 
 import colorsys
 import numpy as np
 
-PITCH_COLOURS = ("#183D35", "#1C443B")
-UNKNOWN_COLOUR = "#82908B"
+COURT_COLOURS = ("#1B2730", "#24343F")  # floor, lane
 
 
 def _rgb(colour):
@@ -45,7 +44,7 @@ def _hex(rgb):
 
 def _lift(colour):
     h, l, s = colorsys.rgb_to_hls(*_rgb(colour))
-    while min(contrast(colour, p) for p in PITCH_COLOURS) < 4.5 and l < 1:
+    while min(contrast(colour, p) for p in COURT_COLOURS) < 4.5 and l < 1:
         l = min(1, l + 0.005)
         colour = _hex(colorsys.hls_to_rgb(h, l, s))
     return colour
@@ -55,8 +54,7 @@ def display_colours(kits):
     result = {
         "home": "#E63946",
         "away": "#2A6FDB",
-        "referee": "#F7C948",
-        "ball": "#FFFFFF",
+        "referee": "#8D9AA1",
         **kits,
     }
     result["home"] = _lift(result["home"])
@@ -70,14 +68,13 @@ def display_colours(kits):
             if delta_e(result["home"], candidate) >= 25:
                 result["away"] = candidate
                 break
-    result["unknown"] = UNKNOWN_COLOUR
     return result
 
 
 def control_tints(colours):
     """Distinguishable translucent regions, even with grey or white kits."""
     pair = {role: colours[role] for role in ("home", "away")}
-    for pitch in PITCH_COLOURS:
+    for pitch in COURT_COLOURS:
         tinted = [
             _hex(0.28 * _rgb(pair[role]) + 0.72 * _rgb(pitch))
             for role in ("home", "away")

@@ -1,46 +1,34 @@
+import cv2
 import numpy as np
 import pytest
+
 from pitch_replay.extract.video import VideoReader
-from pitch_replay.synthetic import synthetic_clip
-from synthetic_broadcast import make_broadcast
-from pitch_replay.extract.homography import project
 
 
 @pytest.fixture
-def broadcast(tmp_path):
-    clip = synthetic_clip(2, fps=10)
-    path = tmp_path / "fake.mp4"
-    hs, boxes = make_broadcast(clip, path)
-    return clip, path, hs, boxes
+def video(tmp_path):
+    """20 lossless grey frames, each 10 brighter than the last."""
+    path = tmp_path / "grey.avi"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"FFV1"), 10, (64, 48))
+    for frame in range(20):
+        writer.write(np.full((48, 64, 3), 10 * frame, np.uint8))
+    writer.release()
+    return path
 
 
-def test_reader_window_and_info(broadcast):
-    _, path, _, _ = broadcast
-    with VideoReader(path, 0.3, 1.2) as r:
-        assert (r.info.fps, r.info.n_frames, r.info.width, r.info.height) == (
-            10,
-            9,
-            960,
-            540,
-        )
-        frames = list(r)
-        assert [i for i, _ in frames] == list(range(9))
-        assert frames[0][1].shape == (540, 960, 3)
+def shown(image):
+    return round(image.mean() / 10)
 
 
-def test_read_random_access(broadcast):
-    _, path, _, _ = broadcast
-    with VideoReader(path) as r:
-        a = r.read(7)
-        r.read(2)
-        np.testing.assert_array_equal(a, r.read(7))
+def test_window_and_details(video):
+    with VideoReader(video, 0.3, 1.2) as reader:
+        assert (reader.info.fps, reader.info.n_frames, reader.info.width, reader.info.height) == (10, 9, 64, 48)
+        assert [(f, shown(image)) for f, image in reader] == [(f, f + 3) for f in range(9)]
+
+
+def test_any_frame_in_any_order(video):
+    with VideoReader(video) as reader:
+        assert [shown(reader.read(f)) for f in (7, 2, 7)] == [7, 2, 7]
+        assert [(f, shown(image)) for f, image in reader.frames([1, 2, 6, 15, 4])] == [(f, f) for f in (1, 2, 6, 15, 4)]
         with pytest.raises(IndexError):
-            r.read(20)
-
-
-def test_synthetic_broadcast_boxes_match_homography(broadcast):
-    clip, _, hs, boxes = broadcast
-    merged = boxes.merge(clip.frames, on=["frame", "track_id"], suffixes=("_box", ""))
-    for f, g in merged.groupby("frame"):
-        feet = np.column_stack(((g.x1 + g.x2) / 2, g.y2))
-        np.testing.assert_allclose(project(hs[f], feet), g[["x", "y"]], atol=0.001)
+            reader.read(20)
