@@ -13,7 +13,9 @@ from .observe import PLAYER_HEIGHT
 BALL_FT = (0.6, 1.2)  # width of its box; a ball is 0.8 ft across. Most mistaken sightings are smaller
 MOST_OBLONG = 1.3  # longer side of the box over the shorter one
 WINDOW_S = 0.5  # sightings this close together are added up
-STEADY_S = 0.3  # shortest spell with the ball worth showing
+STEADY_S = 0.5  # shortest spell with the ball worth showing
+KEEP_SHARE = 0.5  # once a player has the ball, this share of the confidence is enough to keep it
+SAME_HOLDER_S = 2.0  # a player who had the ball before and after a gap this short had it throughout
 SWITCH_GAIN = 1.5  # another player needs this many times the holder's sightings to take over
 
 
@@ -67,9 +69,15 @@ def find_holder(
     holder, current = np.full(len(values), -1), -1
     for i, row in enumerate(values):
         best = int(row.argmax())
-        if current < 0 or row[current] < confidence or row[best] > SWITCH_GAIN * row[current]:
-            current = best if row[best] >= confidence else -1
+        if current >= 0 and row[current] < KEEP_SHARE * confidence:
+            current = -1
+        if row[best] >= confidence and (current < 0 or row[best] > SWITCH_GAIN * row[current]):
+            current = best
         holder[i] = current
+    sure = np.flatnonzero(holder >= 0)
+    for before, after in zip(sure, sure[1:]):
+        if holder[before] == holder[after] and after - before <= SAME_HOLDER_S * fps:
+            holder[before:after] = holder[before]
     spell = np.cumsum(np.r_[0, np.diff(holder) != 0])
     clear = (holder >= 0) & (np.bincount(spell)[spell] >= STEADY_S * fps)
     return pd.Series(names[holder[clear]], index=average.index[clear])

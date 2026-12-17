@@ -75,11 +75,13 @@ Without it everything else works, and no dot gets a name.
 
 ## What is on screen
 
-- **Dots.** A hollow dot is a position filled in between two sightings. Dark parts of the floor were out of view.
+- **Dots.** A hollow dot is a player who went unseen for a second or more, at an estimated position. Someone seen
+  for less than a second gets no dot, and referees are not shown. Dark parts of the floor were out of view.
 - **Names.** A dot is named only where its jersey number was read at least three times in a row and belongs to one
   of the five ESPN has on the floor. ESPN's five for each team are always listed beside the court.
-- **Ball.** Drawn beside a player only while it is clearly with that player. `extract --ball-confidence 0.3` shows
-  it less often but more reliably. No statistic uses it.
+- **Ball.** An orange ring marks who has it, only while that is clear. A player seen with the ball before and after
+  a gap of up to 2 seconds keeps it in between. `extract --ball-confidence 0.3` shows it less often but more
+  reliably. No statistic uses it.
 - **Spacing.** The area inside the fence around the offence's five players, only when all five are tracked.
 - **Floor control.** Each square foot goes to the team with the nearest player. Speed and direction don't count.
 - **Speed.** Measured over 0.6 seconds, and only between real sightings.
@@ -98,9 +100,9 @@ been graded yet.
 | --- | --- |
 | Live frames where the court was found | 96% |
 | Possessions saved | 45 of 45 |
-| Players tracked at a time, on average | 4.5 of 5 Warriors, 4.2 of 5 Cavaliers |
-| ESPN shots with a shooter tracked within 4 feet | 76%, against 46% with the shots' locations swapped |
-| Ball | shown 29% of the time; 89% of that with the team on offence |
+| Players tracked at a time, on average | 4.4 of 5 Warriors, 4.2 of 5 Cavaliers |
+| ESPN shots with a shooter tracked within 4 feet | 76%, against 45% with the shots' locations swapped |
+| Ball | shown 38% of the time; 93% of that with the team on offence |
 | Names | on 14% of the dots; right in every sample looked at |
 
 The [shot check](docs/extract.md#the-shot-check) explains the fourth row.

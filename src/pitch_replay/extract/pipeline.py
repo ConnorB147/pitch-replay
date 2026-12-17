@@ -28,7 +28,6 @@ BRIDGE_S = 0.5  # tracks carry on across losing the court for up to this long, e
 # the 2016 Finals' Game 7: from then on the ball was with the other team.
 LOG_DELAY_S = 2.5
 BALL_TRACK = 0  # track_id of the ball; people count from 1
-BALL_OFFSET_FT = 1.3  # draw the ball beside the player holding it, on the side of the basket
 
 
 @dataclass(frozen=True)
@@ -107,9 +106,10 @@ def _events(possession, game, before, seconds, stretch, fps):
     return events
 
 
-def _ball_rows(holder, players, towards):
+def _ball_rows(holder, players):
+    """The ball, at the spot of the player who has it."""
     held = players.merge(holder.rename("track_id").rename_axis("frame").reset_index(), on=["frame", "track_id"])
-    return held.assign(track_id=BALL_TRACK, role="ball", x=held.x + towards * BALL_OFFSET_FT, observed=True)
+    return held.assign(track_id=BALL_TRACK, role="ball", observed=True)
 
 
 def attacked_side(calibration: GameCalibration, offence: str, period: int) -> str:
@@ -161,7 +161,7 @@ def extract(
         holder = find_holder(
             own_boxes, players, mappings, calibration.graphics, info.fps, settings.ball_confidence
         )
-        rows = pd.concat([players, _ball_rows(holder, players, 1 if attacks == "right" else -1)])
+        rows = pd.concat([players, _ball_rows(holder, players)])
         # Frames without a court in between two sightings have positions too, but only live frames are kept.
         rows = rows[rows.frame.isin(mine)].copy()
         rows["frame"] = np.searchsorted(mine, rows.frame)

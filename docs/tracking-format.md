@@ -29,7 +29,7 @@ One row per person or ball and frame.
 | `frame` | int32 | |
 | `track_id` | int32 | Unique within the possession; 0 is the ball |
 | `role` | string | `home`, `away`, `referee` or `ball` |
-| `x`, `y` | float32 | Feet |
+| `x`, `y` | float32 | Feet. The ball is where the player holding it is |
 | `observed` | bool | False where the position was filled in between two sightings |
 | `confidence` | float32 | 0 to 1; 0 where not observed |
 

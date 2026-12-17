@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import math
 
 import numpy as np
+import pandas as pd
 import skia
 
 from . import stats
@@ -15,6 +16,7 @@ LABELS = ("names", "speed", "off")
 ORDINALS = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}
 TEXT, QUIET, BACKGROUND, EDGE = "#E9F0F2", "#8FA5B0", "#0C151C", "#0A1720"
 CONTROL_STRENGTH = 0.28  # how strongly the nearest team's colour covers the floor
+HOLLOW_SECONDS = 1.0  # a dot stays solid through shorter gaps between sightings, or dots blink all the time
 BALL_COLOUR, SPACING_COLOUR = "#F07F2D", "#F5F1D6"
 
 
@@ -84,7 +86,26 @@ class Renderer:
             track: (rows.role.iloc[0], rows.frame.to_numpy(), rows[["x", "y"]].to_numpy(float))
             for track, rows in seen.groupby("track_id")
         }
+        players = self._players(clip)
+        self._people, self._nobody = dict(tuple(players.groupby("frame"))), players.iloc[:0]
         self._court = None  # (options it depends on, RGBA pixels of the empty court)
+
+    @staticmethod
+    def _players(clip):
+        """The clip's table without referees and the ball, with two more columns: hollow and has_ball."""
+        rows = clip.frames.sort_values(["track_id", "frame"])
+        gap = (rows.observed | rows.track_id.ne(rows.track_id.shift())).cumsum()
+        length = (~rows.observed).groupby(gap).transform("sum")
+        rows = rows.assign(hollow=~rows.observed & (length >= HOLLOW_SECONDS * clip.meta.fps))
+        players, ball = rows[rows.role.isin(stats.TEAMS)].copy(), rows[rows.role.eq("ball")].set_index("frame")
+        # The ball's position is its holder's. Without a ball the distance is missing, which equals nothing.
+        distance = np.hypot(players.x - players.frame.map(ball.x), players.y - players.frame.map(ball.y))
+        players["has_ball"] = distance.eq(distance.groupby(players.frame).transform("min"))
+        return players.sort_values("has_ball", kind="stable")  # the holder last, to be drawn on top
+
+    def people(self, frame: int) -> pd.DataFrame:
+        """The players to draw at a frame: their rows of the clip's table, plus hollow and has_ball."""
+        return self._people.get(frame, self._nobody)
 
     def _geometry(self, opts):
         """Centre of the court in pixels, pixels per foot, and the size unit for text and dots."""
@@ -104,7 +125,7 @@ class Renderer:
         for row in self.clip.at(frame).itertuples(index=False):
             x, y = self.court_to_px(row.x, row.y, opts)
             distance = math.hypot(px - x, py - y)
-            if row.role != "ball" and distance <= best:
+            if row.role in stats.TEAMS and distance <= best:
                 closest, best = int(row.track_id), distance
         return closest
 
@@ -211,32 +232,34 @@ class Renderer:
 
     def _draw_people(self, canvas, frame, opts):
         unit = self._geometry(opts)[3]
-        rows = list(self.clip.at(frame).itertuples(index=False))
-        radii = {"home": 16, "away": 16, "referee": 9, "ball": 7}
-        # Referees at the bottom, the ball on top.
-        for row in sorted(rows, key=lambda r: ("referee", "home", "away", "ball").index(r.role)):
+        rows = list(self.people(frame).itertuples(index=False))
+        radius = 16 * unit
+        for row in rows:
             x, y = self.court_to_px(row.x, row.y, opts)
-            radius = radii[row.role] * unit
-            colour = BALL_COLOUR if row.role == "ball" else self.colours[row.role]
-            if row.observed:
+            colour = self.colours[row.role]
+            if row.hollow:
+                canvas.drawCircle(x, y, radius, _paint(_colour(colour, 0.6), 2.5 * unit))
+            else:
                 canvas.drawCircle(x, y, radius + 2 * unit, _paint(_colour(EDGE)))
                 canvas.drawCircle(x, y, radius, _paint(_colour(colour)))
-            else:
-                canvas.drawCircle(x, y, radius, _paint(_colour(colour, 0.6), 2.5 * unit))
+            if row.has_ball:
+                canvas.drawCircle(x, y, radius + 8 * unit, _paint(_colour(BALL_COLOUR, 0.35), 12 * unit))
+                canvas.drawCircle(x, y, radius + 6 * unit, _paint(_colour(BALL_COLOUR), 5 * unit))
+                ball = x + 20 * unit, y - 20 * unit
+                canvas.drawCircle(*ball, 11 * unit, _paint(_colour(EDGE)))
+                canvas.drawCircle(*ball, 9 * unit, _paint(_colour(BALL_COLOUR)))
             if row.track_id == opts.selected_track:
-                canvas.drawCircle(x, y, radius + 7 * unit, _paint(_colour(SPACING_COLOUR), 2 * unit))
+                canvas.drawCircle(x, y, radius + 13 * unit, _paint(_colour(SPACING_COLOUR), 2 * unit))
         for row in rows:
-            if row.role not in stats.TEAMS:
-                continue
             x, y = self.court_to_px(row.x, row.y, opts)
             name = self.clip.meta.names.get(int(row.track_id))
-            if name and opts.labels != "off" and row.observed:
+            if name and opts.labels != "off" and not row.hollow:
                 self._text(canvas, name.number, x, y + 6 * unit, 17 * unit, EDGE, "centre")
             if opts.labels == "names" and name:
-                self._text(canvas, name.name.split(" ", 1)[-1], x, y + 34 * unit, 15 * unit, TEXT, "centre")
+                self._text(canvas, name.name.split(" ", 1)[-1], x, y + 40 * unit, 15 * unit, TEXT, "centre")
             mph = self._mph.get((frame, row.track_id), math.nan)
             if opts.labels == "speed" and math.isfinite(mph):
-                self._text(canvas, f"{mph:.0f} mph", x, y + 34 * unit, 15 * unit, TEXT, "centre")
+                self._text(canvas, f"{mph:.0f} mph", x, y + 40 * unit, 15 * unit, TEXT, "centre")
 
     def _draw_scoreboard(self, canvas, frame, opts, spacing, control):
         meta, event = self.clip.meta, self.clip.event(frame)
@@ -267,5 +290,5 @@ class Renderer:
             mph = self._mph.get((frame, opts.selected_track), math.nan)
             facts.append(f"selected player {mph:.1f} mph" if math.isfinite(mph) else "selected player – mph")
         self._text(canvas, "   ·   ".join(facts), cx, bottom + 48 * u, 22 * u, QUIET, "centre")
-        self._text(canvas, "hollow dot = position filled in between sightings", cx, bottom + 88 * u, 17 * u, QUIET, "centre")
+        self._text(canvas, "orange ring = has the ball   ·   hollow dot = not seen for a second or more, position estimated", cx, bottom + 88 * u, 17 * u, QUIET, "centre")
         self._text(canvas, opts.hint, cx, bottom + 122 * u, 17 * u, QUIET, "centre")

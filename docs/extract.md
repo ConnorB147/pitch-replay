@@ -17,7 +17,7 @@ saved in `build/cache` (change it with `--cache`). Everything after them takes a
    clock. Splits and play text are moved to match (`LOG_DELAY_S`).
 4. **Track** (`players.py`). Boxes are linked from frame to frame in feet on the court, so the camera's panning
    doesn't matter. Uniform colours decide the team. No more than five per team and three referees are kept, the
-   surest first, and people on the bench are dropped.
+   surest first. People on the bench, and anyone seen for less than a second, are dropped.
 5. **Name** the stretches of track where a number was read, and find **who has the ball** (`ball.py`).
 
 The graphics card is used when there is one; `--device cpu` forces the processor. Detector weights are downloaded

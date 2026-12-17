@@ -32,7 +32,7 @@ def synthetic_clip(seconds: float = 8.0, fps: float = 30.0, seed: int = 0) -> Cl
             "confidence": np.where(hidden, 0.0, 1.0),
         }))
     holder = rows[0]
-    rows.append(holder.assign(track_id=0, role="ball", x=holder.x + 1.3))
+    rows.append(holder.assign(track_id=0, role="ball"))
     home_five = ("Home One", "Home Two", "Home Three", "Home Four", "Home Five")
     away_five = ("Away One", "Away Two", "Away Three", "Away Four", "Away Five")
     events = [Event(0, "", 10, 8, home_five, away_five)]

@@ -32,14 +32,32 @@ def test_court_fits_at_any_size():
             assert 0 < column < size[0] and 0 < row < size[1]
 
 
-def test_dots_have_the_team_colour_and_filled_in_ones_are_hollow():
+def solid(renderer, frame, role, x, y):
+    """Whether a dot in the team's colour covers a spot on the floor."""
     opts = RenderOptions()
-    for observed in (True, False):
-        renderer = Renderer(clip((0, 1, "home", 10, 10, observed)))
-        x, y = map(round, renderer.court_to_px(10, 10, opts))
-        team = [int(renderer.colours["home"][i : i + 2], 16) for i in (1, 3, 5)]
-        near = np.abs(renderer.frame_image(0, opts)[y, x].astype(int) - team).max() < 12
-        assert near == observed
+    column, row = map(round, renderer.court_to_px(x, y, opts))
+    colour = [int(renderer.colours[role][i : i + 2], 16) for i in (1, 3, 5)]
+    return np.abs(renderer.frame_image(frame, opts)[row, column].astype(int) - colour).max() < 12
+
+
+def test_dots_go_hollow_only_in_gaps_of_a_second_or_more():
+    for gap, expected in ((20, True), (25, False)):  # at 25 frames a second
+        seen = [(f, 1, "home", 10, 10, not 5 <= f < 5 + gap) for f in range(40)]
+        renderer = Renderer(clip(*seen, n=40))
+        assert solid(renderer, 0, "home", 10, 10) and solid(renderer, 35, "home", 10, 10)
+        assert solid(renderer, 6, "home", 10, 10) == expected
+
+
+def test_referees_are_not_drawn_and_the_holder_is_marked():
+    people = (0, 1, "home", 10, 10), (0, 2, "away", -10, 10), (0, 3, "referee", 0, -10)
+    with_ball = Renderer(clip(*people, (0, 0, "ball", 10, 10)))
+    assert with_ball.people(0).set_index("track_id").has_ball.to_dict() == {1: True, 2: False}
+    without = Renderer(clip(*people[:2]))
+    assert not without.people(0).has_ball.any()
+    opts = RenderOptions()
+    changed = np.any(with_ball.frame_image(0, opts) != without.frame_image(0, opts), axis=2)
+    x, _ = with_ball.court_to_px(0, 0, opts)
+    assert changed[:, round(x) + 50 :].any() and not changed[:, : round(x) + 50].any()
 
 
 def test_click_selects_the_player_under_it():

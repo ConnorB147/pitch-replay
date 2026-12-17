@@ -25,6 +25,7 @@ MIXED_COLOUR_GAP, COLOUR_PER_FOOT = 35.0, 20.0
 START_CERTAINTY = 0.35  # weaker boxes can continue a track but not start one
 KEEP_CERTAINTY = 0.2  # average over a whole track, counting frames without a box as 0
 LOST_SECONDS = 2.0
+SHORTEST_SECONDS = 1.0  # a dot that comes and goes faster than this is distracting, and often a mistake
 MAX_SPEED = 30.0  # feet per second; the fastest NBA players reach about 28
 # Feet past the (baselines, sidelines) that each uniform is still followed. Coaches in dark suits stand just
 # outside the sideline, and photographers sit behind the baseline.
@@ -132,7 +133,8 @@ def _smooth(track, fps, smooth_s=0.35):
     too_fast = (gap > 3) & (np.linalg.norm(np.diff(points, axis=0), axis=1) > MAX_SPEED / fps * gap)
     tables = []
     for part in np.split(np.arange(len(frames)), np.flatnonzero(too_fast) + 1):
-        if len(part) < 0.5 * fps:
+        shortest = SHORTEST_SECONDS * fps
+        if len(part) < shortest / 2 or frames[part[-1]] - frames[part[0]] + 1 < shortest:
             continue
         every = np.arange(frames[part[0]], frames[part[-1]] + 1)
         xy = pd.DataFrame({i: np.interp(every, frames[part], points[part, i]) for i in (0, 1)})
@@ -184,6 +186,8 @@ def track_players(
         # The surest tracks get the places on the floor first.
         for role, table in sorted(tracks, key=lambda t: -t[1].confidence.mean()):
             table = table[count[role][table.frame - first] < MOST_ON_FLOOR[role]]
+            piece = table.frame.diff().ne(1).cumsum()
+            table = table[piece.groupby(piece).transform("size") >= SHORTEST_SECONDS * fps]
             count[role][table.frame - first] += 1
             tables.append(table.assign(track_id=next_id, role=role))
             next_id += 1

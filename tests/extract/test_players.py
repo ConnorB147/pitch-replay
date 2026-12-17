@@ -83,6 +83,21 @@ def test_ball_goes_to_the_player_it_is_seen_on_and_only_when_sure():
     assert find_holder(table, tracks, mappings, [(0, 0, 1280, 720)], FPS, 0.2).empty  # all on a graphic
 
 
+def test_the_holder_keeps_the_ball_while_it_is_hidden_for_a_moment():
+    boxes = [person(f, x, 0) for f in range(180) for x in (-10, 10)]
+    boxes += [ball(f, -10, 0, 3) for f in range(180) if not 30 <= f < 75]
+    tracks, table, mappings = track(boxes, 179)
+    assert len(find_holder(table, tracks, mappings, [], FPS, 0.2)) == 180
+    long_gap = table[~((table.cls == "ball") & table.frame.between(75, 120))]
+    assert len(find_holder(long_gap, tracks, mappings, [], FPS, 0.2)) < 110
+
+
+def test_someone_seen_for_under_a_second_gets_no_dot():
+    for frames, dots in ((20, 1), (40, 2)):  # at 30 frames a second
+        boxes = [person(f, 0, 0) for f in range(60)] + [person(f, 15, 0) for f in range(10, 10 + frames)]
+        assert track(boxes)[0].track_id.nunique() == dots
+
+
 def test_names_need_several_reads_in_a_row_of_someone_on_the_floor():
     on_floor = [Player("1", "Stephen Curry", "30", "home", True), Player("2", "LeBron James", "23", "away", True),
                 Player("3", "Draymond Green", "23", "home", True)]
