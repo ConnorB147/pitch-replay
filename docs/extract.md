@@ -1,7 +1,7 @@
 # From broadcast to possessions
 
 `pitch-replay extract` goes through these steps. The first two need the pictures and are slow, so their results are
-saved in `build/cache` (change it with `--cache`). Everything after them takes a few minutes for a whole game.
+saved in `build/cache` (change it with `--cache`). Everything after them takes about ten minutes for a whole game.
 
 1. **Read the clock** (`game_clock.py`). The digits on the score graphic are matched against examples from the same
    video. A frame is live while the clock runs, and for one second after it stops.

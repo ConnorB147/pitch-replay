@@ -93,19 +93,21 @@ the wide view, the replay says "camera was elsewhere".
 
 ## How good is it?
 
-Measured on the 2nd quarter of the test game, which is also the quarter it was tuned on. The other three have not
-been graded yet.
+Measured on the test game. The settings were tuned on the 2nd quarter only, so the other three are the fair test.
 
-| | |
-| --- | --- |
-| Live frames where the court was found | 96% |
-| Possessions saved | 45 of 45 |
-| Players tracked at a time, on average | 4.4 of 5 Warriors, 4.2 of 5 Cavaliers |
-| ESPN shots with a shooter tracked within 4 feet | 76%, against 45% with the shots' locations swapped |
-| Ball | shown 38% of the time; 93% of that with the team on offence |
-| Names | on 14% of the dots; right in every sample looked at |
+| | 2nd quarter | 1st, 3rd and 4th |
+| --- | --- | --- |
+| Live frames where the court was found | 96% | 96% |
+| Possessions saved | 45 of 45 | 131 of 131 |
+| Players tracked at a time, on average | 4.4 of 5 Warriors, 4.2 of 5 Cavaliers | 4.4 and 4.1 |
+| ESPN shots with a shooter tracked within 4 feet | 76% of 46 | 76% of 119 (68%, 75% and 87% by quarter) |
+| The same with the shots' locations swapped | 45% | 43% |
+| Time the ball is shown | 37% | 44% |
+| Of that, with the team on offence | 93% | 93% |
+| Dots with a name | 14% | 13% |
 
-The [shot check](docs/extract.md#the-shot-check) explains the fourth row.
+Every name in the samples looked at was right. The
+[shot check](docs/extract.md#the-shot-check) explains the fourth and fifth rows.
 
 ## Limits
 
@@ -113,6 +115,7 @@ The [shot check](docs/extract.md#the-shot-check) explains the fourth row.
 - A jumping player appears a few feet too far from the camera.
 - A track can slip onto a teammate when two players cross, and players are often tracked in several pieces.
   Distances are per piece, not per player.
+- Play text can be a few seconds early or late, because ESPN's delay varies from play to play.
 - Only NBA courts are drawn. The measurements live in one place, `court_model.py`.
 
 ## Development
