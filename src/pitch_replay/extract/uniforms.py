@@ -65,6 +65,13 @@ def uniform_distances(
     return distances
 
 
+def uniform_gaps(uniforms: dict[str, tuple[str, str]]) -> np.ndarray:
+    """CIELAB distance between every two uniforms, the way uniform_distances measures a box against one."""
+    wanted = np.array([[_lab_of(colour) for colour in colours] for colours in uniforms.values()])
+    jersey, shorts = np.linalg.norm(wanted[:, None] - wanted[None], axis=3).transpose(2, 0, 1)
+    return np.hypot(jersey, shorts)
+
+
 class NumberReader:
     """Reads jersey numbers with EasyOCR, a general text reader."""
 

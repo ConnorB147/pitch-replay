@@ -25,6 +25,8 @@ CHUNK = 3000  # live frames per saved file, under two minutes of work
 OUTSIDE_FT = (8.0, 2.0)  # keep people standing this far past the baselines and sidelines; referees use the first
 PLAYER_HEIGHT = 6.2  # box height over pixels per foot of floor at the feet, for a player standing up
 MIN_HEIGHT = 0.45  # share of that height; seated people and heads in front of the camera fall below it
+# Share of a box's height between its bottom and the floor between the player's feet, measured against hand marks.
+FEET_ABOVE_BOTTOM = 0.067
 
 
 def _save_parquet(table, path):
@@ -40,17 +42,19 @@ def _save_parquet(table, path):
 
 
 def feet_on_court(boxes: pd.DataFrame, mappings: dict[int, np.ndarray]) -> pd.DataFrame:
-    """Add to each box: x and y on the court where its bottom edge stands, and its height over a player's there."""
+    """Add to each box: x and y on the court where its player stands, and its height over a player's there."""
     boxes = boxes.copy()
     if boxes.empty:
         return boxes.assign(x=0.0, y=0.0, height_ratio=0.0)
-    inverse = np.array([np.linalg.inv(mappings[f]) for f in boxes.frame])
+    frames, which = np.unique(boxes.frame, return_inverse=True)
+    inverse = np.linalg.inv(np.array([mappings[f] for f in frames]))[which]
 
     def on_court(column, row):
         q = np.einsum("nij,nj->ni", inverse, np.column_stack((column, row, np.ones(len(column)))))
         return q[:, :2] / q[:, 2:]
 
-    middle, bottom = ((boxes.x1 + boxes.x2) / 2).to_numpy(), boxes.y2.to_numpy()
+    middle = ((boxes.x1 + boxes.x2) / 2).to_numpy()
+    bottom = (boxes.y2 - FEET_ABOVE_BOTTOM * (boxes.y2 - boxes.y1)).to_numpy()
     boxes[["x", "y"]] = on_court(middle, bottom)
     foot_per_pixel = np.linalg.norm(on_court(middle + 1, bottom) - boxes[["x", "y"]].to_numpy(), axis=1)
     boxes["height_ratio"] = (boxes.y2 - boxes.y1).to_numpy() * foot_per_pixel / PLAYER_HEIGHT
@@ -126,5 +130,6 @@ def observe(
             mappings.append(pd.read_parquet(court_path))
             tables.append(boxes.merge(numbers, on=["frame", "x1", "y1"], how="left"))
             progress(i + 1, len(chunks))
-    boxes = pd.concat(tables, ignore_index=True)
-    return {int(r[0]): np.array(r[1:]).reshape(3, 3) for r in pd.concat(mappings).itertuples(index=False)}, boxes
+    mappings = {int(r[0]): np.array(r[1:]).reshape(3, 3) for r in pd.concat(mappings).itertuples(index=False)}
+    # Saved chunks may have placed the feet in an older way, so place them again. It takes seconds.
+    return mappings, feet_on_court(pd.concat(tables, ignore_index=True), mappings)

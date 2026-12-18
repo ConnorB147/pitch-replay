@@ -36,6 +36,10 @@ class GameCalibration:
     colours: dict[str, str]  # "home", "away" -> colour to draw the team in
     espn_event: str  # ESPN's id for the game
     attacks_left_first: str  # team shooting at the left-hand basket in the first half, "home" or "away"
+    light_lines: bool = False  # painted lines lighter than the floor, e.g. white on a gold floor
+    # ESPN types in a play this long after it happened, unless the play stopped the clock. Measured on the 2nd quarter
+    # of the 2016 Finals' Game 7: from then on the ball was with the other team.
+    log_delay_s: float = 2.5
 
 
 def load_calibration(path: Path) -> GameCalibration:
@@ -53,6 +57,8 @@ def load_calibration(path: Path) -> GameCalibration:
             {role: tuple(data["uniforms"][role]) for role in ("home", "away", "referee")},
             {side: str(data["colours"][side]) for side in ("home", "away")},
             str(int(data["espn_event"])), {"home": "home", "away": "away"}[data["attacks_left_first"]],
+            {"dark": False, "light": True}[data.get("lines", "dark")],
+            float(data.get("log_delay_s", GameCalibration.log_delay_s)),
         )
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise CalibrationError(f"Invalid calibration {path}: {exc!r}") from exc
@@ -83,13 +89,15 @@ def to_image(court_to_image, court_pts):
     return q[:, :2] / q[:, 2:], q[:, 2]
 
 
-def snap_to_lines(image, court_to_image, reach=(12, 8, 6, 5, 5), ignore=None):
+def snap_to_lines(image, court_to_image, reach=(12, 8, 6, 5, 5), ignore=None, light=False):
     """Nudge a nearly right mapping onto the painted lines.
 
-    Returns the mapping and the share of visible line samples that found a dark line within the last reach (px).
+    Returns the mapping and the share of visible line samples that found a painted line within the last reach (px).
     """
     grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    dark = cv2.morphologyEx(grey, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
+    # How much darker (or, for light lines, lighter) each pixel is than the floor around it.
+    style = cv2.MORPH_TOPHAT if light else cv2.MORPH_BLACKHAT
+    dark = cv2.morphologyEx(grey, style, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
     if ignore is not None:
         dark[ignore == 0] = 0
     dark = cv2.GaussianBlur(dark, (0, 0), 1).astype(np.float32)
@@ -163,7 +171,7 @@ class CourtMapper:
                 pixels = straighten_points(list(points.values()), info.width, info.height, calibration.lens_k)
                 H = fit_homography(pixels, [table[n] for n in points]).H
                 image = reader.read(frame)
-                P, share = snap_to_lines(image, np.linalg.inv(H), (6, 5, 5, 5), self._mask)
+                P, share = snap_to_lines(image, np.linalg.inv(H), (6, 5, 5, 5), self._mask, calibration.light_lines)
                 if share < MIN_LINE_SHARE:
                     raise CalibrationError(f"frame {frame}: the clicked points don't line up with the court lines")
                 self._references[frame] = (*self._features(image), P)
@@ -217,7 +225,7 @@ class CourtMapper:
                 break
         if best is None:
             return None
-        P, share = snap_to_lines(image, best, reach, self._mask)
+        P, share = snap_to_lines(image, best, reach, self._mask, self.calibration.light_lines)
         height, width = image.shape[:2]
         return P if share >= MIN_LINE_SHARE and is_wide_view(P, width, height) else None
 
@@ -246,7 +254,7 @@ class CourtMapper:
         if self._previous is not None and self._previous[2] < FOLLOW_FRAMES:
             followed = self._follow(small)
             if followed is not None:
-                snapped, share = snap_to_lines(image, followed, (5, 4, 4), self._mask)
+                snapped, share = snap_to_lines(image, followed, (5, 4, 4), self._mask, self.calibration.light_lines)
                 if share >= MIN_LINE_SHARE and is_wide_view(snapped, width, height):
                     P, since_match = snapped, self._previous[2] + 1
         if P is None:

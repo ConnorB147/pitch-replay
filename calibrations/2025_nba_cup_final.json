@@ -1,0 +1,51 @@
+{
+  "espn_event": "401809839",
+  "attacks_left_first": "home",
+  "lines": "light",
+  "log_delay_s": 1.5,
+  "uniforms": {
+    "home": ["#4B322E", "#46372D"],
+    "away": ["#9B867C", "#A38A73"],
+    "referee": ["#6C5752", "#352A28"]
+  },
+  "colours": {"home": "#F58426", "away": "#C4CED4"},
+  "n_frames": 172341,
+  "lens_k": 0.035,
+  "graphics": [[705, 845, 1212, 1015]],
+  "clicked": {
+    "6500": {
+      "left_corner_far": [1047.4, 375.8],
+      "left_three_baseline_far": [1009.8, 396.8],
+      "left_lane_baseline_far": [813.4, 505.9],
+      "left_lane_baseline_near": [532.2, 661.3],
+      "left_three_baseline_near": [208.7, 839.2],
+      "left_lane_free_throw_far": [1546.3, 578.5],
+      "left_lane_free_throw_near": [1343.3, 755.0]
+    },
+    "13500": {
+      "right_corner_far": [1009.7, 464.0],
+      "right_three_baseline_far": [1053.1, 489.7],
+      "right_lane_baseline_far": [1282.7, 624.8],
+      "right_lane_baseline_near": [1619.9, 822.3],
+      "right_lane_free_throw_far": [404.6, 700.0],
+      "right_lane_free_throw_near": [631.1, 916.4]
+    }
+  },
+  "derived": [11500, 14000, 16500],
+  "clock": {
+    "period_box": [848, 887, 902, 920],
+    "time_box": [909, 887, 1072, 920],
+    "samples": {
+      "2000": "1 11:42",
+      "4000": "1 10:36",
+      "8000": "1 8:52",
+      "10000": "1 7:59",
+      "45000": "2 9:01",
+      "80000": "2 31.4",
+      "92500": "3 9:43",
+      "122500": "3 42.1",
+      "125500": "4 11:58",
+      "167500": "4 54.5"
+    }
+  }
+}

@@ -9,14 +9,16 @@ import pandas as pd
 from scipy.optimize import linear_sum_assignment
 
 from ..court_model import LENGTH, WIDTH
-from .observe import PLAYER_HEIGHT
-from .uniforms import uniform_distances
+from .observe import FEET_ABOVE_BOTTOM, PLAYER_HEIGHT
+from .uniforms import uniform_distances, uniform_gaps
 
 MOST_ON_FLOOR = {"home": 5, "away": 5, "referee": 3}
 STANDING_RATIO = 0.95  # a covered player is taken to be this share of PLAYER_HEIGHT tall, as most boxes are
 CROWD_ROW = 0.74  # below this share of the picture's height the front rows and score graphic cover feet
 MAX_COLOUR_GAP = 50.0  # CIELAB distance from every uniform beyond which it is somebody else
-CLEAR_COLOUR_GAP = 20.0  # a new track's uniform must be this much closer than the next one
+# A new track's uniform must be this much closer than the next one, or this share of the gap between the two
+# uniforms when they look more alike, as dark shirts and the referees' grey can under warm light.
+CLEAR_COLOUR_GAP, CLEAR_SHARE = 20.0, 0.6
 # When players overlap, a box shows some of each uniform. A track may take a box up to this much closer to
 # another uniform, and each COLOUR_PER_FOOT of it counts like a foot of distance.
 MIXED_COLOUR_GAP, COLOUR_PER_FOOT = 35.0, 20.0
@@ -64,7 +66,7 @@ def _guess_hidden_feet(boxes, court_to_image, height):
         column, top, row = middle[hidden], corners[hidden, 1], bottom[hidden]
         for _ in range(6):  # the size of a foot changes with the row, so step towards the answer
             foot = np.linalg.norm(on_court(column + 1, row) - on_court(column, row), axis=1)
-            row = top + STANDING_RATIO * PLAYER_HEIGHT / foot
+            row = top + (1 - FEET_ABOVE_BOTTOM) * STANDING_RATIO * PLAYER_HEIGHT / foot
         xy[hidden] = on_court(column, row)
     return xy, hidden
 
@@ -88,8 +90,9 @@ class _Track:
         self.boxes.append(box)
 
 
-def _follow(by_frame, first, last, fps):
-    """Link the boxes of frames first..last into tracks."""
+def _follow(by_frame, first, last, fps, clear):
+    """Link the boxes of frames first..last into tracks. clear[a, b] is how much closer to uniform a than to b a
+    box must be to start a track."""
     active, finished = [], []
     for frame in range(first, last + 1):
         if frame not in by_frame:
@@ -112,8 +115,9 @@ def _follow(by_frame, first, last, fps):
                     active[i].add(frame, points[j], confidences[j], boxes[j], fps)
                     free.discard(j)
         for j in sorted(free):
-            next_closest = np.partition(colour[j], 1)[1]
-            if confidences[j] >= START_CERTAINTY and closest[j] < min(MAX_COLOUR_GAP, next_closest - CLEAR_COLOUR_GAP):
+            best, runner_up = np.argsort(colour[j])[:2]
+            clearly = closest[j] < min(MAX_COLOUR_GAP, colour[j, runner_up] - clear[best, runner_up])
+            if confidences[j] >= START_CERTAINTY and clearly:
                 active.append(_Track(int(colour[j].argmin()), frame, points[j], confidences[j], boxes[j]))
     return finished + active
 
@@ -174,9 +178,10 @@ def track_players(
         keep = ~twice & (np.abs(xy) < outside[closest]).all(axis=1) & (colour.min(axis=1) < MAX_COLOUR_GAP)
         certainty = (group.confidence * group.height_ratio.clip(upper=1)).to_numpy()
         by_frame[frame] = xy[keep], certainty[keep], colour[keep], group.index.to_numpy()[keep]
+    clear = np.minimum(CLEAR_COLOUR_GAP, CLEAR_SHARE * uniform_gaps(uniforms))
     tables, next_id = [], 1
     for first, last in segments:
-        tracks = [(roles[t.role], part) for t in _follow(by_frame, first, last, fps) for part in _smooth(t, fps)]
+        tracks = [(roles[t.role], part) for t in _follow(by_frame, first, last, fps, clear) for part in _smooth(t, fps)]
         tracks = [
             (role, table) for role, table in tracks
             if table.confidence.mean() >= KEEP_CERTAINTY

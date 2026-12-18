@@ -59,6 +59,14 @@ def test_snap_to_lines_fixes_a_shifted_mapping():
     assert worst_visible_error_ft(P, truth) < 0.25
 
 
+def test_snap_to_lines_finds_lines_lighter_than_the_floor():
+    truth = camera(-25)
+    shifted = np.array([[1, 0, 6], [0, 1, -5], [0, 0, 1.0]]) @ truth
+    P, share = snap_to_lines(255 - picture(truth), shifted, light=True)
+    assert share > 0.9
+    assert worst_visible_error_ft(P, truth) < 0.25
+
+
 def test_snap_to_lines_gives_up_when_the_court_is_out_of_view():
     off_screen = np.array([[1, 0, 9000], [0, 1, 0], [0, 0, 1.0]]) @ camera(-25)
     assert snap_to_lines(picture(camera(-25)), off_screen)[1] == 0
@@ -123,5 +131,8 @@ def test_calibration_for_another_video_or_with_bad_landmarks_is_refused(broadcas
     path, _, data = broadcast
     with pytest.raises(CalibrationError, match="4 frames|99 frames"):
         CourtMapper(path, load(tmp_path, {**data, "n_frames": 99}))
+    assert load(tmp_path, {**data, "lines": "light"}).light_lines and not load(tmp_path, data).light_lines
+    with pytest.raises(CalibrationError, match="bright"):
+        load(tmp_path, {**data, "lines": "bright"})
     with pytest.raises(CalibrationError, match="penalty_spot"):
         load(tmp_path, {**data, "clicked": {"0": {"penalty_spot": [1, 2]}}})

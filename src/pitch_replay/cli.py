@@ -50,7 +50,7 @@ def _parser():
     extract.add_argument("--period", type=int, action="append", default=[], help="repeat for several; default all")
     extract.add_argument("--until", type=float, default=0.0, metavar="SECONDS",
                          help="stop each period with this much left on the clock")
-    extract.add_argument("--ball-confidence", type=float, default=0.12,
+    extract.add_argument("--ball-confidence", type=float, default=0.06,
                          help="0-1; higher draws the ball less often but more reliably")
     extract.add_argument("--cache", type=Path, default=CACHE)
     extract.add_argument("--device", choices=["auto", "mps", "cuda", "cpu"], default="auto")
@@ -59,6 +59,15 @@ def _parser():
     check.add_argument("folder", type=Path)
     check.add_argument("--calibration", type=Path, required=True)
     check.add_argument("--cache", type=Path, default=CACHE)
+
+    mark = sub.add_parser("mark", help="click on the players and the ball in some frames, to score the tracking with")
+    mark.add_argument("folder", type=Path)
+    mark.add_argument("-o", type=Path, required=True, help="the marks file; one that exists is continued")
+    mark.add_argument("--frames", type=int, default=100, help="how many to have marked in the end")
+    mark.add_argument("--video", type=Path, help="where the video is now, if it has moved")
+    score = sub.add_parser("score", help="compare the tracking with your marks")
+    score.add_argument("folder", type=Path)
+    score.add_argument("--marks", type=Path, required=True)
 
     view = sub.add_parser("view", help="play a possession, or a game folder's possessions")
     render = sub.add_parser("render", help="save possessions as MP4s")
@@ -121,6 +130,45 @@ def _check(args):
     print(f"{result.swapped_share:.0%} did when the shots' locations were swapped among themselves")
 
 
+def _mark(args):
+    from .extract import require_extract
+
+    require_extract()
+    from .extract.marks import mark_frames
+
+    mark_frames([load_clip(f) for f in clip_folders(args.folder)], args.o, args.frames, args.video)
+
+
+def _score(args):
+    from .extract import require_extract
+
+    require_extract()
+    from .extract.marks import load_marks, score_balls, score_marks
+
+    marks = load_marks(args.marks)
+    clips = [load_clip(f) for f in clip_folders(args.folder)]
+    names = {side: getattr(clips[0].meta, side).name for side in ("home", "away")}
+    table, scored = score_marks(clips, marks)
+    mistakes = table[table.result.ne("found")]
+    for (number, period, clock), rows in mistakes.groupby(["number", "period", "clock_s"], sort=False):
+        minutes, seconds = divmod(int(clock), 60)
+        what = "".join(f"  {r.result} {names[r.role]} ({r.x:.0f}, {r.y:.0f})" for r in rows.itertuples())
+        print(f"possession {number:3d}  period {period} {minutes:2d}:{seconds:02d}{what}")
+    print(f"scored {scored} of {len(marks.frames)} marked frames")
+    for side, name in names.items():
+        rows = table[table.role.eq(side)]
+        found, missed, wrong = (int(rows.result.eq(r).sum()) for r in ("found", "missed", "wrong"))
+        players = (f"found {found} of {found + missed} players ({found / (found + missed):.0%})"
+                   if found + missed else "no players marked")
+        off = f", typically {rows.feet.median():.1f} ft off" if found else ""
+        dots = f"; {wrong} of {found + wrong} dots were wrong ({wrong / (found + wrong):.0%})" if found + wrong else ""
+        print(f"{name}: {players}{off}{dots}")
+    balls = score_balls(clips, marks).result.value_counts()
+    if balls.sum():
+        counts = "  ".join(f"{r} {int(balls.get(r, 0))}" for r in ("found", "wrong", "missed", "in the air"))
+        print(f"ball in {balls.sum()} frames: {counts}")
+
+
 def _render(args):
     if args.side_by_side:
         from .extract import require_extract
@@ -152,7 +200,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "stats":
             print(json.dumps([stats.summary(load_clip(f)) for f in clip_folders(args.folder)], indent=2, allow_nan=False))
         else:
-            {"extract": _extract, "court": _court, "check": _check, "render": _render}[args.command](args)
+            {"extract": _extract, "court": _court, "check": _check, "mark": _mark, "score": _score,
+             "render": _render}[args.command](args)
         return 0
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"pitch-replay: {' '.join(str(exc).split())}", file=sys.stderr)

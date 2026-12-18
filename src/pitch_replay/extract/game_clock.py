@@ -15,7 +15,7 @@ from ..espn import parse_clock
 from .homography import CalibrationError
 
 DARK = 120  # brightness below which a pixel belongs to a digit on the white clock box
-GLYPH = (22, 14)  # height, width every digit is padded to
+DIGIT_WIDTH = 0.72  # widest a digit can be, as a share of the time box's height; every digit is padded to this
 MAX_DIFFERENCE = 0.35  # share of a digit's pixels that may disagree with the closest learned one
 
 
@@ -38,20 +38,33 @@ def _brightness(image, box):
 
 
 def _glyphs(brightness):
-    """Each character, left to right, as a fixed-size 0-1 picture of its ink; none if the box isn't white."""
+    """Each character, left to right, as a fixed-size 0-1 picture of its ink; none if the box isn't white.
+
+    Columns whose top row is dark are left out: they are beside the white box, which grows when the shot clock is off.
+    """
+    beside = np.convolve(brightness[0] < DARK, np.ones(7), "same") > 0  # 3 px more: the box's edge is blurred
+    brightness = np.where(beside, 255, brightness)
     if np.percentile(brightness, 60) < 190:
         return []
     ink = np.clip((DARK + 60 - brightness.astype(float)) / 120, 0, 1)
     columns = (ink > 0.5).any(axis=0)
     edges = np.flatnonzero(np.diff(np.r_[0, columns, 0]))
-    result = []
+    widest = round(len(ink) * DIGIT_WIDTH)
+    spans = []
     for a, b in zip(edges[::2], edges[1::2]):
-        if b - a > GLYPH[1]:
+        if widest < b - a <= 2 * widest:  # two characters touching, as in a tight font: part them at the faintest column
+            margin = (b - a) // 4
+            cut = a + margin + int(np.argmin(ink[:, a + margin : b - margin].sum(axis=0)))
+            spans += [(a, cut), (cut, b)]
+        else:
+            spans.append((a, b))
+    result = []
+    for a, b in spans:
+        if b - a > widest:
             return []
-        glyph = np.zeros(GLYPH)
-        x = (GLYPH[1] - (b - a)) // 2
-        rows = min(GLYPH[0], len(ink))
-        glyph[:rows, x : x + b - a] = ink[:rows, a:b]
+        glyph = np.zeros((len(ink), widest))
+        x = (widest - (b - a)) // 2
+        glyph[:, x : x + b - a] = ink[:, a:b]
         result.append(glyph)
     return result
 

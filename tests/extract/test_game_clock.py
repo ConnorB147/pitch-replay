@@ -12,29 +12,33 @@ FPS = 30.0
 BOXES = {"period_box": (20, 20, 60, 45), "time_box": (70, 20, 170, 45)}
 
 
-def clock_frame(shown=None, shot_clock=False):
+def clock_frame(shown=None, shot_clock=False, pitch=15, thickness=1, box_right=200):
     """A dark picture with a white clock box showing e.g. "2 11:45"."""
     image = np.full((80, 240, 3), 40, np.uint8)
     if shown:
         period, clock = shown.split()
-        cv2.rectangle(image, (15, 15), (200, 50), (255, 255, 255), -1)
+        cv2.rectangle(image, (15, 15), (box_right, 50), (255, 255, 255), -1)
         cv2.putText(image, period, (25, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 2)
         for i, character in enumerate(clock):
-            cv2.putText(image, character, (72 + 15 * i, 40), cv2.FONT_HERSHEY_PLAIN, 1.2, (0, 0, 0), 1)
+            cv2.putText(image, character, (72 + pitch * i, 40), cv2.FONT_HERSHEY_PLAIN, 1.2, (0, 0, 0), thickness)
     if shot_clock:
         cv2.rectangle(image, (150, 15), (200, 50), (0, 0, 220), -1)
     return image
 
 
-@pytest.fixture
-def reader(tmp_path):
+def make_reader(tmp_path, **drawing):
     shown = ["1 12:34", "1 56.7", "2 8:90"]
     path = tmp_path / "clock.avi"
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"FFV1"), FPS, (240, 80))
     for text in shown:
-        writer.write(clock_frame(text))
+        writer.write(clock_frame(text, **drawing))
     writer.release()
     return ClockReader(path, ClockSettings(**BOXES, samples=dict(enumerate(shown))))
+
+
+@pytest.fixture
+def reader(tmp_path):
+    return make_reader(tmp_path)
 
 
 def test_reads_times_it_was_not_shown(reader):
@@ -44,6 +48,19 @@ def test_reads_times_it_was_not_shown(reader):
 
 def test_red_shot_clock_is_not_read_as_digits(reader):
     assert reader.read(clock_frame("2 10:29", shot_clock=True)) == (2, 629)
+
+
+def test_shot_clock_in_white_on_black_beside_the_box_is_not_read(reader):
+    image = clock_frame("2 10:29", box_right=150)  # the box grows over it when the shot clock is off
+    cv2.putText(image, ":12", (152, 40), cv2.FONT_HERSHEY_PLAIN, 1.2, (255, 255, 255), 1)
+    assert reader.read(image) == (2, 629)
+
+
+def test_touching_digits_are_parted(tmp_path):
+    tight = {"pitch": 12, "thickness": 2}  # draws the 3 and 4 of the samples' 12:34 touching
+    reader = make_reader(tmp_path, **tight)
+    assert reader.read(clock_frame("2 3:48", **tight)) == (2, 228)
+    assert reader.read(clock_frame("1 9:34", **tight)) == (1, 574)
 
 
 def test_no_reading_without_the_graphic(reader):

@@ -17,6 +17,17 @@ STEADY_S = 0.5  # shortest spell with the ball worth showing
 KEEP_SHARE = 0.5  # once a player has the ball, this share of the confidence is enough to keep it
 SAME_HOLDER_S = 2.0  # a player who had the ball before and after a gap this short had it throughout
 SWITCH_GAIN = 1.5  # another player needs this many times the holder's sightings to take over
+REACH_FT = 3.0  # arms out to the side
+
+
+def reach(mapping: np.ndarray, players: np.ndarray, balls: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Feet sideways from each ball (rows of pixels) to each player (rows of court feet), and pixels in a foot at each
+    player's feet. Infinite where the ball is below the player's feet or above their reach."""
+    feet = to_image(mapping, players)[0]
+    foot = np.linalg.norm(to_image(mapping, players + [1, 0])[0] - feet, axis=1)
+    across = np.abs(balls[:, None, 0] - feet[:, 0]) / foot
+    up = (feet[:, 1] - balls[:, None, 1]) / foot
+    return np.where((up > -0.5) & (up < PLAYER_HEIGHT * 1.15), across, np.inf), foot
 
 
 def _on_players(balls, players, mappings):
@@ -29,16 +40,11 @@ def _on_players(balls, players, mappings):
         near = by_frame.get(frame)
         if near is None:
             continue
-        points = near[["x", "y"]].to_numpy(float)
-        feet = to_image(mappings[frame], points)[0]
-        foot = np.linalg.norm(to_image(mappings[frame], points + [1, 0])[0] - feet, axis=1)  # pixels in one foot
-        for ball in seen.itertuples():
-            across = np.abs((ball.x1 + ball.x2) / 2 - feet[:, 0]) / foot
-            up = (feet[:, 1] - (ball.y1 + ball.y2) / 2) / foot
-            # Within reach: arms out to the side, and from the floor to just overhead.
-            reach = np.where((up > -0.5) & (up < PLAYER_HEIGHT * 1.15), across, np.inf)
-            i = reach.argmin()
-            if reach[i] < 3 and BALL_FT[0] <= (ball.x2 - ball.x1) / foot[i] <= BALL_FT[1]:
+        centres = np.c_[(seen.x1 + seen.x2) / 2, (seen.y1 + seen.y2) / 2]
+        far, foot = reach(mappings[frame], near[["x", "y"]].to_numpy(float), centres)
+        for ball, row in zip(seen.itertuples(), far):
+            i = row.argmin()
+            if row[i] < REACH_FT and BALL_FT[0] <= (ball.x2 - ball.x1) / foot[i] <= BALL_FT[1]:
                 rows.append((frame, int(near.track_id.iloc[i]), ball.confidence))
     return pd.DataFrame(rows, columns=["frame", "track_id", "confidence"])
 

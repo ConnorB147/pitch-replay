@@ -6,7 +6,7 @@ import pytest
 
 from pitch_replay.espn import Player
 from pitch_replay.extract.ball import find_holder
-from pitch_replay.extract.observe import feet_on_court
+from pitch_replay.extract.observe import FEET_ABOVE_BOTTOM, feet_on_court
 from pitch_replay.extract.players import track_players
 from pitch_replay.extract.uniforms import box_picture, is_own_number, name_tracks
 
@@ -15,9 +15,9 @@ MAPPING = np.array([[10.0, 0, 500], [0, 10, 400], [0, 0, 1]])
 UNIFORMS = {"home": ("#E0E0E0", "#E0E0E0"), "away": ("#202020", "#202020"), "referee": ("#8080A0", "#101010")}
 
 
-def person(frame, x, y, role="home", confidence=0.9, height=62, number=None):
+def person(frame, x, y, role="home", confidence=0.9, height=62, number=None, uniforms=UNIFORMS):
     column, row = 10 * x + 500, 10 * y + 400
-    jersey, shorts = (tuple(int(c[i : i + 2], 16) for i in (5, 3, 1)) for c in UNIFORMS[role])
+    jersey, shorts = (tuple(int(c[i : i + 2], 16) for i in (5, 3, 1)) for c in uniforms[role])
     image = np.zeros((60, 30, 3), np.uint8)
     image[:30], image[30:] = jersey, shorts
     return {"frame": frame, "x1": column - 12, "y1": row - height, "x2": column + 12, "y2": row, "confidence": confidence,
@@ -30,10 +30,10 @@ def ball(frame, x, y, up, confidence=0.5):
             "cls": "ball", "picture": b"", "number": None, "number_confidence": np.nan}
 
 
-def track(boxes, last=59):
+def track(boxes, last=59, uniforms=UNIFORMS):
     mappings = {f: MAPPING for f in range(last + 1)}
     boxes = feet_on_court(pd.DataFrame(boxes), mappings)
-    return track_players(boxes, mappings, [(0, last)], FPS, UNIFORMS, 720), boxes, mappings
+    return track_players(boxes, mappings, [(0, last)], FPS, uniforms, 720), boxes, mappings
 
 
 def test_crossing_opponents_keep_their_teams_and_a_short_gap_is_filled_in():
@@ -49,6 +49,13 @@ def test_crossing_opponents_keep_their_teams_and_a_short_gap_is_filled_in():
     np.testing.assert_allclose(home.x[10:50], 6 - 0.2 * np.arange(10, 50), atol=0.3)
 
 
+def test_a_team_dressed_almost_like_the_referees_is_still_told_apart():
+    uniforms = {**UNIFORMS, "home": ("#5A5A78", "#101010")}  # 15 apart in CIELAB, where most uniforms are 30 or more
+    boxes = [person(f, x, 0, role, uniforms=uniforms) for f in range(60) for x, role in ((-5, "home"), (5, "referee"))]
+    tracks, *_ = track(boxes, uniforms=uniforms)
+    assert tracks.groupby("role").x.median().round().to_dict() == {"home": -5, "referee": 5}
+
+
 def test_at_most_five_of_a_team_and_the_surest_stay():
     boxes = [person(f, 6 * i - 15, 0, confidence=0.9 if i else 0.5) for f in range(60) for i in range(6)]
     tracks, *_ = track(boxes)
@@ -62,13 +69,18 @@ def test_people_off_the_floor_and_in_other_clothes_are_left_out():
     assert track(boxes)[0].empty
 
 
+def test_feet_are_a_little_above_the_bottom_of_the_box():
+    boxes = feet_on_court(pd.DataFrame([person(0, 3, 2)]), {0: MAPPING})
+    assert boxes[["x", "y"]].iloc[0].tolist() == pytest.approx([3, 2 - FEET_ABOVE_BOTTOM * 6.2])
+
+
 def test_hidden_feet_are_guessed_from_height():
     # The front player covers the lower third of the one behind, who stands 2 feet further away.
     boxes = []
     for f in range(60):
         boxes += [person(f, 0, 0, "away"), {**person(f, 0.5, -2), "y2": 360.0}]
     tracks, *_ = track(boxes)
-    assert tracks[tracks.role == "home"].y.median() == pytest.approx(-2.3, abs=0.2)
+    assert tracks[tracks.role == "home"].y.median() == pytest.approx(-2.3 - FEET_ABOVE_BOTTOM * 6.2, abs=0.2)
 
 
 def test_ball_goes_to_the_player_it_is_seen_on_and_only_when_sure():

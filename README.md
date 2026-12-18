@@ -4,10 +4,16 @@ Turns a basketball broadcast into a top-down replay: a dot for every player on a
 possession, with the score, the clock and ESPN's play-by-play on screen.
 
 This is the `basketball` branch of a fork of [Sujar-Henry/pitch-replay](https://github.com/Sujar-Henry/pitch-replay),
-which does the same for football and is untouched on `main`. Here basketball replaces football. It has been built
-and tested on one game so far: Game 7 of the 2016 NBA Finals.
+which does the same for football and is untouched on `main`. Here basketball replaces football. It was built on
+Game 7 of the 2016 NBA Finals and has also been run on the 2025 NBA Cup final.
 
 No footage, frames or model weights are included. Bring your own video; its rights are your responsibility.
+
+![A possession of the 2025 NBA Cup final: named dots, 3-second trails and an orange ring on the player with the ball](docs/images/replay.png)
+
+The same moment with floor control (C), the offence's spacing (S) and speeds (L):
+
+![The same moment with the floor coloured by the nearest team, the Spurs' five outlined, and speeds in mph](docs/images/control.png)
 
 ## Try it without a video
 
@@ -40,6 +46,8 @@ pitch-replay check build/game --calibration calibrations/2016_finals_game_7.json
 | `render` | Saves an MP4 of one possession, or of every possession in a game folder. `--side-by-side` adds the broadcast |
 | `stats` | Prints each tracked player's distance, top speed and time in view, and the offence's usual spacing |
 | `check` | Compares the tracking with ESPN's shot locations |
+| `mark` | Shows frames of the broadcast for you to click on every player's feet. See [marking players](docs/extract.md#marking-players) |
+| `score` | Compares the tracking with your marks |
 | `court` | Draws the court lines over the video, to check a new game's calibration |
 | `demo` | Plays a made-up possession |
 
@@ -87,27 +95,36 @@ Without it everything else works, and no dot gets a name.
 - **Speed.** Measured over 0.6 seconds, and only between real sightings.
 
 A possession lasts until the other team gets the ball, so an offensive rebound continues it. A file holds only the
-moments when the game clock ran, plus one second after it stopped. ESPN types plays in about 2.5 seconds late while
+moments when the game clock ran, plus one second after it stopped. ESPN types plays in a second or two late while
 the clock runs, and the replay corrects for that. While the broadcast showed something other than
 the wide view, the replay says "camera was elsewhere".
 
 ## How good is it?
 
-Measured on the test game. The settings were tuned on the 2nd quarter only, so the other three are the fair test.
+The first two columns are Game 7 of the 2016 Finals. Its settings were tuned on the 2nd quarter only, so the other
+three are the fair test. The last column is the 2025 NBA Cup final, Spurs at Knicks, from a sharper 1080p video.
 
-| | 2nd quarter | 1st, 3rd and 4th |
-| --- | --- | --- |
-| Live frames where the court was found | 96% | 96% |
-| Possessions saved | 45 of 45 | 131 of 131 |
-| Players tracked at a time, on average | 4.4 of 5 Warriors, 4.2 of 5 Cavaliers | 4.4 and 4.1 |
-| ESPN shots with a shooter tracked within 4 feet | 76% of 46 | 76% of 119 (68%, 75% and 87% by quarter) |
-| The same with the shots' locations swapped | 45% | 43% |
-| Time the ball is shown | 37% | 44% |
-| Of that, with the team on offence | 93% | 93% |
-| Dots with a name | 14% | 13% |
+| | 2nd quarter | 1st, 3rd and 4th | 2025 Cup final |
+| --- | --- | --- | --- |
+| Live frames where the court was found | 96% | 96% | 90% |
+| Possessions saved | 45 of 45 | 131 of 131 | 191 of 191 |
+| Players tracked at a time, on average | 4.4 of 5 Warriors, 4.2 of 5 Cavaliers | 4.4 and 4.1 | 4.3 of 5 Spurs, 3.3 of 5 Knicks |
+| ESPN shots with a shooter tracked within 4 feet | 70% of 46 | 78% of 119 (73%, 72% and 89% by quarter) | 68% of 204 (78% Spurs, 59% Knicks) |
+| The same with the shots' locations swapped | 47% | 44% | 41% |
+| Players marked by hand with a dot of their team within 4 feet | 84% of 243 | 87% of 661 | not marked |
+| Dots with no marked player within 4 feet | 7% | 10% | not marked |
+| Time the ball is shown | 39% | 45% | 63% |
+| Of that, with the team on offence | 92% | 94% | 95% |
+| Dots with a name | 14% | 13% | 42% |
+
+The Cup final is only partly a fair test: two settings were chosen by looking at it. One is how a new track
+tells the Knicks' black from the referees' grey; the other is ESPN's delay, 1.5 seconds there. The detector finds the
+Knicks' black uniforms less often than the Spurs' grey ones, which is most of the gap between the two teams.
 
 Every name in the samples looked at was right. The
-[shot check](docs/extract.md#the-shot-check) explains the fourth and fifth rows.
+[shot check](docs/extract.md#the-shot-check) explains the fourth and fifth rows, and
+[marking players](docs/extract.md#marking-players) the next two. The marks are 100 frames from the whole game; they
+also set where a player's feet are taken to be, so those two rows are not a fully independent test.
 
 ## Limits
 
@@ -117,6 +134,25 @@ Every name in the samples looked at was right. The
   Distances are per piece, not per player.
 - Play text can be a few seconds early or late, because ESPN's delay varies from play to play.
 - Only NBA courts are drawn. The measurements live in one place, `court_model.py`.
+
+## Basketball compared with football
+
+Both versions work the same way: RF-DETR finds people in the broadcast, their feet are mapped onto the playing
+surface, and the tracks are drawn as dots. The two sports make different things hard.
+
+| | Basketball (this branch) | Football (`main`) |
+| --- | --- | --- |
+| Crowding | 10 players on 4,700 sq ft, about 470 each. Screens, post-ups and cuts mean players cross all the time, so tracks slip between teammates and feet hide behind other players | 22 players on about 77,000 sq ft, about 3,500 each, so players overlap far less |
+| Jumping | Shots, rebounds and blocks put players in the air, and a player in the air appears a few feet too far from the camera | Players are rarely off the ground for long |
+| Ball | Mostly in someone's hands or in the air, so it is drawn at its holder's feet. Passes and shots don't show as flights | Mostly on the ground, where its place in the picture gives its place on the pitch |
+| Referees | NBA referees wear grey, close to some uniforms. The Knicks' black needed a setting of its own in the Cup final | The laws make the referee wear colours unlike both teams' |
+| What the camera shows | The wide camera holds the half court where play is, so most of the ten are in view: 4.3 and 3.3 of 5 on average in the Cup final | The main camera shows part of the pitch, so some of the 22 are off screen most of the time |
+| Stoppages | The clock stops dozens of times a game. The replay keeps only live time and splits it into possessions with ESPN's play-by-play | Play runs for long stretches, and a clip is not split into possessions |
+| Names | Ten players with large numbers, and ESPN lists the five on the floor, so a read number can be checked. 42% of dots got a name in the Cup final | No names are given |
+| Checking the result | ESPN gives every shot's location, so `check` measures any game, and `mark` / `score` measure against your clicks | No event data is used to check it |
+| Data without video | None. Every position comes from a broadcast | `import` reads open tracking data from Metrica and SkillCorner, so a replay needs no video at all |
+
+In short, basketball is harder to track but easier to name and to check.
 
 ## Development
 

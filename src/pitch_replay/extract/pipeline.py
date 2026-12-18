@@ -24,10 +24,10 @@ from .video import VideoReader
 
 MIN_VIEW_S = 1.0  # a possession needs this much of the wide camera to be worth a file
 BRIDGE_S = 0.5  # tracks carry on across losing the court for up to this long, e.g. a blurred fast break
-# ESPN types in a play this long after it happened, unless the play stopped the clock. Measured on the 2nd quarter of
-# the 2016 Finals' Game 7: from then on the ball was with the other team.
-LOG_DELAY_S = 2.5
 BALL_TRACK = 0  # track_id of the ball; people count from 1
+# The defence only gets the ball this close to the end, by a steal or a rebound. In the Game 7 test, three quarters of
+# the balls drawn on the defence were earlier: a ball against a close defender's body.
+DEFENCE_BALL_S = 2.0
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,7 @@ class ExtractSettings:
     cache: Path
     periods: tuple[int, ...] = ()  # empty means the whole game
     until_s: float = 0.0  # stop each period once this much is left on the clock
-    ball_confidence: float = 0.12  # see ball.find_holder
+    ball_confidence: float = 0.06  # see ball.find_holder; best of 0.12, 0.08 and 0.06 against the Game 7 ball marks
     device: str = "auto"
 
 
@@ -63,11 +63,11 @@ def _moment(seconds, stretch, clock_s, late):
     return int(during[0]), end
 
 
-def possession_frames(clock: pd.DataFrame, plays: list[Possession], fps: float) -> dict[int, np.ndarray]:
+def possession_frames(clock: pd.DataFrame, plays: list[Possession], late: int) -> dict[int, np.ndarray]:
     """Video frames of each possession, by its number. A possession the broadcast skipped gets none.
 
     Every live frame goes to the possession under way at that moment. When the clock stops on the second a
-    possession ended, the frames after the stoppage belong to the next one.
+    possession ended, the frames after the stoppage belong to the next one. late is ESPN's delay in frames.
     """
     result = {}
     live = clock[clock.live]
@@ -77,7 +77,7 @@ def possession_frames(clock: pd.DataFrame, plays: list[Possession], fps: float) 
         stretch = _stretches(frames)
         start = 0
         for possession in (p for p in plays if p.period == period):
-            stop = start + _moment(seconds[start:], stretch[start:], possession.end_s, round(LOG_DELAY_S * fps))[1]
+            stop = start + _moment(seconds[start:], stretch[start:], possession.end_s, late)[1]
             result[possession.number] = frames[start:stop]
             start = stop
     return result
@@ -89,8 +89,8 @@ def _segments(frames, gap):
     return list(zip(frames[np.r_[0, breaks + 1]].tolist(), frames[np.r_[breaks, len(frames) - 1]].tolist()))
 
 
-def _events(possession, game, before, seconds, stretch, fps):
-    """The score and floor at the start, then each play at the frame it happened."""
+def _events(possession, game, before, seconds, stretch, late):
+    """The score and floor at the start, then each play at the frame it happened, given ESPN's delay in frames."""
 
     def event(frame, play, text):
         fives = [
@@ -101,9 +101,15 @@ def _events(possession, game, before, seconds, stretch, fps):
 
     events = [event(0, before, "")]
     for play in possession.plays:
-        frame = min(_moment(seconds, stretch, play.clock_s, round(LOG_DELAY_S * fps))[0], len(seconds) - 1)
+        frame = min(_moment(seconds, stretch, play.clock_s, late)[0], len(seconds) - 1)
         events.append(event(max(frame, events[-1].frame), play, play.text))
     return events
+
+
+def _can_hold(players, offence, frames, fps):
+    """The rows of players who could have the ball: the offence's, and everyone's in the possession's last seconds."""
+    end = frames[-min(len(frames), round(DEFENCE_BALL_S * fps))]
+    return players[players.role.eq(offence) | players.frame.ge(end)]
 
 
 def _ball_rows(holder, players):
@@ -133,7 +139,8 @@ def extract(
         p for p in every
         if (not settings.periods or p.period in settings.periods) and p.start_s > settings.until_s
     ]
-    frames = {n: f for n, f in possession_frames(clock, every, info.fps).items() if n in {p.number for p in chosen}}
+    late = round(calibration.log_delay_s * info.fps)
+    frames = {n: f for n, f in possession_frames(clock, every, late).items() if n in {p.number for p in chosen}}
     live = np.sort(np.concatenate([*frames.values(), np.empty(0, int)])).astype(int)
     if not len(live):
         raise ValueError("the game clock was never seen running in that part of the video")
@@ -159,7 +166,8 @@ def extract(
         players, names = name_tracks(players, own_boxes, on_floor, info.fps)
         attacks = attacked_side(calibration, possession.offence, possession.period)
         holder = find_holder(
-            own_boxes, players, mappings, calibration.graphics, info.fps, settings.ball_confidence
+            own_boxes, _can_hold(players, possession.offence, mine, info.fps), mappings, calibration.graphics, info.fps,
+            settings.ball_confidence,
         )
         rows = pd.concat([players, _ball_rows(holder, players)])
         # Frames without a court in between two sightings have positions too, but only live frames are kept.
@@ -176,7 +184,7 @@ def extract(
         })
         first = plays.index(possession.plays[0])
         events = _events(
-            possession, game, plays[max(0, first - 1)], timeline.clock_s.to_numpy(), _stretches(mine), info.fps
+            possession, game, plays[max(0, first - 1)], timeline.clock_s.to_numpy(), _stretches(mine), late
         )
         meta = ClipMeta(
             info.fps, teams["home"], teams["away"], f"ESPN game {calibration.espn_event}", possession.number,
