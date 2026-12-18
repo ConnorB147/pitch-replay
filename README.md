@@ -4,7 +4,7 @@ Turns a basketball broadcast into a top-down replay: a dot for every player on a
 possession, with the score, the clock and ESPN's play-by-play on screen.
 
 This is the `basketball` branch of a fork of [Sujar-Henry/pitch-replay](https://github.com/Sujar-Henry/pitch-replay),
-which does the same for football and is untouched on `main`. Here basketball replaces football. It was built on
+which does the same for soccer (European football) and is untouched on `main`. Here basketball replaces soccer. It was built on
 Game 7 of the 2016 NBA Finals and has also been run on the 2025 NBA Cup final.
 
 No footage, frames or model weights are included. Bring your own video; its rights are your responsibility.
@@ -135,16 +135,17 @@ also set where a player's feet are taken to be, so those two rows are not a full
 - Play text can be a few seconds early or late, because ESPN's delay varies from play to play.
 - Only NBA courts are drawn. The measurements live in one place, `court_model.py`.
 
-## Basketball compared with football
+## Basketball compared with soccer
 
-Both versions work the same way: RF-DETR finds people in the broadcast, their feet are mapped onto the playing
-surface, and the tracks are drawn as dots. The two sports make different things hard.
+The original on `main` is for soccer (European football). Both versions work the same way: RF-DETR finds people in
+the broadcast, their feet are mapped onto the playing surface, and the tracks are drawn as dots. Soccer is the easier
+sport to track, mainly because its players are far apart and its ball is easy to see.
 
-| | Basketball (this branch) | Football (`main`) |
+| | Basketball (this branch) | Soccer (`main`) |
 | --- | --- | --- |
-| Crowding | 10 players on 4,700 sq ft, about 470 each. Screens, post-ups and cuts mean players cross all the time, so tracks slip between teammates and feet hide behind other players | 22 players on about 77,000 sq ft, about 3,500 each, so players overlap far less |
+| Space between players | 10 players on 4,700 sq ft, about 470 each. Screens, post-ups and cuts mean players touch and cross all the time, so one box can cover two people, tracks slip between teammates and feet hide behind other players | 22 players on about 77,000 sq ft, about 3,500 each. Players are mostly far apart, so each box holds one person, their feet are in view and tracks rarely swap |
+| Ball | Mostly held against a body, hidden by the defender or in the air on a shot, so it is often unseen and is drawn at its holder's feet. Passes and shots don't show as flights | A white ball on green grass, mostly on the ground and away from the players, so it is easy to see. Its place in the picture gives its place on the pitch, so its whole path can be drawn |
 | Jumping | Shots, rebounds and blocks put players in the air, and a player in the air appears a few feet too far from the camera | Players are rarely off the ground for long |
-| Ball | Mostly in someone's hands or in the air, so it is drawn at its holder's feet. Passes and shots don't show as flights | Mostly on the ground, where its place in the picture gives its place on the pitch |
 | Referees | NBA referees wear grey, close to some uniforms. The Knicks' black needed a setting of its own in the Cup final | The laws make the referee wear colours unlike both teams' |
 | What the camera shows | The wide camera holds the half court where play is, so most of the ten are in view: 4.3 and 3.3 of 5 on average in the Cup final | The main camera shows part of the pitch, so some of the 22 are off screen most of the time |
 | Stoppages | The clock stops dozens of times a game. The replay keeps only live time and splits it into possessions with ESPN's play-by-play | Play runs for long stretches, and a clip is not split into possessions |
